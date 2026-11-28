@@ -31,7 +31,7 @@ These are non-negotiable for new tables and columns. A schema PR that breaks one
 ## Drizzle and migrations
 
 - Schema lives in `src/db/schema/*.ts`; change it, then `pnpm db:generate --name <what>`.
-- Never edit a migration after it has merged. Hand-written additions (such as a grant) go in before the migration is first pushed.
+- Never edit a migration once it has been pushed, let alone merged: preview builds apply it. Hand-written additions (such as a grant) go in before the migration is first pushed.
 - Migrations run on every production build against the live database while the old deploy still serves: add → backfill → remove in a later push. No renames or drops in one step.
 - Drizzle is 1.0 rc: `drizzle({ client })` takes no `schema`; use `drizzle-orm/zod` for generated Zod schemas. Check `node_modules/drizzle-orm` types before using an API from memory.
 - Money: `numeric(14,2)`, GBP. Raw Xero tables keep `raw jsonb` beside typed columns.
