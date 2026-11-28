@@ -653,6 +653,31 @@ describe("createInvoice", () => {
     })
   })
 
+  it("skips the number of a deleted draft the ledger still holds", async () => {
+    await createNow()
+    const [run] = await runs()
+    xeroInvoices[0].Status = "DELETED"
+    await db.insert(xeroInvoice).values({
+      invoiceId: run.xeroInvoiceId!,
+      type: "ACCREC",
+      invoiceNumber: "99-901-I01",
+      date: "2026-07-01",
+      status: "DELETED",
+      raw: {},
+    })
+    await addEntry({ start: "2026-07-02T09:00:00Z" })
+    const later = new Date("2026-07-31T22:00:00Z")
+    const preview = await previewInvoice(projectId, later)
+
+    const result = await createInvoice(projectId, later, preview.fingerprint, {
+      source: "scheduled",
+    })
+
+    expect(preview.invoiceNumber).toBe("99-901-I02")
+    expect(result).toMatchObject({ ok: true, invoiceNumber: "99-901-I02" })
+    expect(posts()).toHaveLength(2)
+  })
+
   it("frees the entries of an invoice Xero rejected", async () => {
     const before = await fresh()
     postBehaviour = "reject"
