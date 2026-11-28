@@ -36,9 +36,18 @@ export function solidtimeConfigured(): boolean {
 }
 
 /** Accepts the site's address, or the address with /api/v1 on the end. */
-function apiBase(): string {
+export function apiBase(): string {
   const url = env.SOLIDTIME_API_URL!.replace(/\/+$/, "")
   return url.endsWith("/api/v1") ? url : `${url}/api/v1`
+}
+
+export function solidtimeHeaders(): Record<string, string> {
+  return {
+    Authorization: `Bearer ${env.SOLIDTIME_API_TOKEN}`,
+    Accept: "application/json",
+    // Cloudflare in front of a hosted Solidtime can reject a default client.
+    "User-Agent": "fat-controller",
+  }
 }
 
 async function get<S extends z.ZodType>(
@@ -52,12 +61,7 @@ async function get<S extends z.ZodType>(
     url.searchParams.set(k, String(v))
   onCall()
   const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${env.SOLIDTIME_API_TOKEN}`,
-      Accept: "application/json",
-      // Cloudflare in front of a hosted Solidtime can reject a default client.
-      "User-Agent": "fat-controller",
-    },
+    headers: solidtimeHeaders(),
     cache: "no-store",
   })
   if (res.status === 401) throw new Error("Solidtime token expired")
