@@ -33,7 +33,7 @@ import {
   xeroInvoice,
   xeroItem,
 } from "@/db/schema"
-import { addDays, londonDate } from "@/lib/forecast"
+import { londonDate } from "@/lib/forecast"
 import {
   dueDate as dueDateOf,
   groupSeconds,
@@ -220,7 +220,9 @@ export async function previewInvoice(
         )
       ),
     reconcileReport(projectId).then((r) =>
-      r.flatMap((p) => p.rows).filter((row) => row.outcome === "flagged")
+      r
+        .flatMap((p) => p.rows)
+        .filter((row) => row.outcome === "flagged" && !row.recorded)
     ),
     prefix
       ? db
