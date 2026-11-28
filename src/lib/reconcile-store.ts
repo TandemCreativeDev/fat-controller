@@ -1,0 +1,481 @@
+import "server-only"
+
+import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm"
+
+import { db } from "@/db"
+import {
+  invoiceRun,
+  invoiceRunEntry,
+  project,
+  projectSolidtime,
+  reconcileDecision,
+  solidtimeTimeEntry,
+  xeroInvoice,
+  xeroInvoiceLine,
+  xeroItem,
+} from "@/db/schema"
+import { settlePendingRuns, withInvoiceLease } from "@/lib/invoice-ledger"
+import { numberPrefix } from "@/lib/invoice"
+import {
+  decisionSchema,
+  reconcileDecided,
+  type Decision,
+  type ReconcileEntry,
+  type ReconcileInvoice,
+  type ReconcileResult,
+} from "@/lib/reconcile"
+import { getSettings } from "@/lib/settings-store"
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
+
+export type ReconcileRow = ReconcileResult & {
+  status: string
+  invoiceDate: string
+  /** Whether the ledger holds a run for the invoice, made by the app or by a reconcile. */
+  recorded: boolean
+}
+
+export type ProjectReconcile = {
+  projectId: string
+  code: string
+  name: string
+  rows: ReconcileRow[]
+}
+
+type InvoiceFacts = {
+  status: string
+  date: string
+  subTotal: string | null
+  dueDate: string | null
+}
+
+type Loaded = {
+  projectId: string
+  code: string
+  name: string
+  results: ReconcileResult[]
+  facts: Map<string, InvoiceFacts>
+  entries: Map<string, number>
+  decisions: { invoiceId: string; decidedAt: Date }[]
+  reconciledRuns: {
+    id: string
+    invoiceId: string | null
+    number: string | null
+    createdAt: Date
+  }[]
+  recordedIds: Set<string>
+  recordedNumbers: Set<string>
+}
+
+const EPOCH = new Date(0)
+
+async function loadProject(
+  proj: { id: string; code: string; name: string },
+  shared: {
+    hoursPerDay: string
+    rounding: string
+    split: "single" | "member"
+    itemCode: string | null
+    catalogue: { code: string; name: string | null }[]
+    ledgerEntryIds: Set<string>
+    decisions: Map<string, Decision & { decidedAt: Date }>
+  }
+): Promise<Loaded | null> {
+  const solidtimeIds = (
+    await db
+      .select({ id: projectSolidtime.solidtimeProjectId })
+      .from(projectSolidtime)
+      .where(eq(projectSolidtime.projectId, proj.id))
+  ).map((m) => m.id)
+  if (solidtimeIds.length === 0) return null
+
+  const [invoices, entryRows, runs] = await Promise.all([
+    db
+      .select({
+        id: xeroInvoice.invoiceId,
+        number: xeroInvoice.invoiceNumber,
+        status: xeroInvoice.status,
+        date: xeroInvoice.date,
+        sentAt: xeroInvoice.sentAt,
+        subTotal: xeroInvoice.subTotal,
+        dueDate: xeroInvoice.dueDate,
+      })
+      .from(xeroInvoice)
+      .where(
+        and(
+          eq(xeroInvoice.type, "ACCREC"),
+          sql`starts_with(upper(${xeroInvoice.invoiceNumber}), ${numberPrefix(proj.code).toUpperCase()})`
+        )
+      ),
+    db
+      .select({
+        id: solidtimeTimeEntry.id,
+        userId: solidtimeTimeEntry.userId,
+        start: solidtimeTimeEntry.start,
+        seconds: solidtimeTimeEntry.durationSeconds,
+        billable: solidtimeTimeEntry.billable,
+      })
+      .from(solidtimeTimeEntry)
+      .where(
+        and(
+          inArray(solidtimeTimeEntry.projectId, solidtimeIds),
+          isNotNull(solidtimeTimeEntry.end)
+        )
+      ),
+    db
+      .select({
+        id: invoiceRun.id,
+        source: invoiceRun.source,
+        status: invoiceRun.status,
+        invoiceId: invoiceRun.xeroInvoiceId,
+        number: invoiceRun.xeroInvoiceNumber,
+        cutoffAt: invoiceRun.cutoffAt,
+        createdAt: invoiceRun.createdAt,
+      })
+      .from(invoiceRun)
+      .where(
+        and(
+          eq(invoiceRun.projectId, proj.id),
+          inArray(invoiceRun.status, ["pending", "created", "tagged"])
+        )
+      ),
+  ])
+  const lines = invoices.length
+    ? await db
+        .select({
+          invoiceId: xeroInvoiceLine.invoiceId,
+          itemCode: xeroInvoiceLine.itemCode,
+          description: xeroInvoiceLine.description,
+          quantity: xeroInvoiceLine.quantity,
+        })
+        .from(xeroInvoiceLine)
+        .where(
+          inArray(
+            xeroInvoiceLine.invoiceId,
+            invoices.map((i) => i.id)
+          )
+        )
+    : []
+
+  const appRuns = runs.filter(
+    (r) => r.source !== "reconciled" && r.invoiceId !== null
+  )
+  const appInvoiceIds = new Set(appRuns.map((r) => r.invoiceId))
+  const reconcileInvoices: ReconcileInvoice[] = [
+    ...invoices
+      .filter((i) => i.number && !appInvoiceIds.has(i.id))
+      .map((i) => ({
+        id: i.id,
+        number: i.number!,
+        status: i.status,
+        date: i.date ?? "1970-01-01",
+        sentAt: i.sentAt,
+        lines: lines
+          .filter((l) => l.invoiceId === i.id)
+          .map((l) => ({
+            itemCode: l.itemCode,
+            description: l.description,
+            days: l.quantity,
+          })),
+      })),
+    ...appRuns.map((r) => ({
+      id: r.invoiceId!,
+      number: r.number ?? r.invoiceId!,
+      status: "AUTHORISED",
+      date: "1970-01-01",
+      sentAt: null,
+      recordedCutoff: r.cutoffAt,
+      lines: [],
+    })),
+  ]
+  const entries: ReconcileEntry[] = entryRows
+    .filter((e) => e.seconds > 0)
+    .map((e) => ({
+      id: e.id,
+      userId: e.userId,
+      start: e.start,
+      seconds: e.seconds,
+      billable: e.billable,
+    }))
+
+  const results = reconcileDecided(
+    {
+      project: {
+        itemCode: shared.itemCode,
+        hoursPerDay: shared.hoursPerDay,
+        rounding: shared.rounding,
+        split: shared.split,
+      },
+      invoices: reconcileInvoices,
+      entries,
+      ledgerEntryIds: shared.ledgerEntryIds,
+      catalogue: shared.catalogue,
+    },
+    shared.decisions
+  )
+  return {
+    projectId: proj.id,
+    code: proj.code,
+    name: proj.name,
+    results,
+    facts: new Map(
+      invoices.map((i) => [
+        i.id,
+        {
+          status: i.status,
+          date: i.date ?? "",
+          subTotal: i.subTotal,
+          dueDate: i.dueDate,
+        },
+      ])
+    ),
+    entries: new Map(entries.map((e) => [e.id, e.seconds!])),
+    decisions: [...shared.decisions].map(([invoiceId, d]) => ({
+      invoiceId,
+      decidedAt: d.decidedAt,
+    })),
+    reconciledRuns: runs
+      .filter((r) => r.source === "reconciled")
+      .map((r) => ({
+        id: r.id,
+        invoiceId: r.invoiceId,
+        number: r.number,
+        createdAt: r.createdAt,
+      })),
+    recordedIds: new Set(
+      runs.map((r) => r.invoiceId).filter((id): id is string => !!id)
+    ),
+    recordedNumbers: new Set(
+      runs.map((r) => r.number?.toUpperCase()).filter((n): n is string => !!n)
+    ),
+  }
+}
+
+async function loadAll(projectId?: string): Promise<Loaded[]> {
+  const settings = await getSettings()
+  const [projects, catalogue, ledger, decisionRows] = await Promise.all([
+    db
+      .select({
+        id: project.id,
+        code: project.code,
+        name: project.name,
+        itemCode: project.xeroItemCode,
+        split: project.invoiceLineSplit,
+      })
+      .from(project)
+      .where(
+        and(
+          eq(project.kind, "client"),
+          isNotNull(project.code),
+          projectId ? eq(project.id, projectId) : undefined
+        )
+      ),
+    db.select({ code: xeroItem.code, name: xeroItem.name }).from(xeroItem),
+    db
+      .select({ id: invoiceRunEntry.timeEntryId })
+      .from(invoiceRunEntry)
+      .innerJoin(invoiceRun, eq(invoiceRun.id, invoiceRunEntry.runId))
+      .where(ne(invoiceRun.source, "reconciled")),
+    db.select().from(reconcileDecision),
+  ])
+  const decisions = new Map(
+    decisionRows.map((d) => [
+      d.xeroInvoiceId,
+      {
+        kind: d.kind,
+        from: d.windowFrom,
+        to: d.windowTo,
+        decidedAt: d.decidedAt,
+      },
+    ])
+  )
+  const loaded: Loaded[] = []
+  for (const p of projects) {
+    const one = await loadProject(
+      { id: p.id, code: p.code!, name: p.name },
+      {
+        hoursPerDay: String(settings.hours_per_day),
+        rounding: String(settings.invoice_day_rounding),
+        split: p.split,
+        itemCode: p.itemCode,
+        catalogue,
+        ledgerEntryIds: new Set(ledger.map((l) => l.id)),
+        decisions,
+      }
+    )
+    if (one) loaded.push(one)
+  }
+  return loaded
+}
+
+/** Every past invoice under each project's code, with how it reconciles. Reads only. */
+export async function reconcileReport(
+  projectId?: string
+): Promise<ProjectReconcile[]> {
+  return (await loadAll(projectId)).map((l) => ({
+    projectId: l.projectId,
+    code: l.code,
+    name: l.name,
+    rows: l.results.map((r) => ({
+      ...r,
+      status: l.facts.get(r.invoiceId)?.status ?? "AUTHORISED",
+      invoiceDate: l.facts.get(r.invoiceId)?.date ?? "",
+      recorded: l.recordedIds.has(r.invoiceId),
+    })),
+  }))
+}
+
+/** Runs a decision has made out of date: those of its invoice and every later one, recorded before it. */
+function staleRunIds(l: Loaded): string[] {
+  const order = new Map(l.results.map((r, i) => [r.invoiceId, i]))
+  return l.reconciledRuns
+    .filter((run) => {
+      const at = order.get(run.invoiceId ?? "")
+      return (
+        at !== undefined &&
+        l.decisions.some((d) => {
+          const decided = order.get(d.invoiceId)
+          return (
+            decided !== undefined &&
+            at >= decided &&
+            run.createdAt < d.decidedAt
+          )
+        })
+      )
+    })
+    .map((run) => run.id)
+}
+
+async function recordRuns(tx: Tx, l: Loaded, stale: Set<string>) {
+  const recordedIds = new Set(l.recordedIds)
+  for (const run of l.reconciledRuns)
+    if (stale.has(run.id) && run.invoiceId) recordedIds.delete(run.invoiceId)
+  const staleNumbers = new Set(
+    l.reconciledRuns
+      .filter((run) => stale.has(run.id) && run.number)
+      .map((run) => run.number!.toUpperCase())
+  )
+
+  const planned = l.results.filter(
+    (r) =>
+      (r.outcome === "matched" || r.outcome === "resolved") &&
+      !recordedIds.has(r.invoiceId) &&
+      !(
+        l.recordedNumbers.has(r.number.toUpperCase()) &&
+        !staleNumbers.has(r.number.toUpperCase())
+      )
+  )
+  const wanted = planned.flatMap((r) => r.entryIds)
+  const taken = new Set(
+    wanted.length
+      ? (
+          await tx
+            .select({ id: invoiceRunEntry.timeEntryId })
+            .from(invoiceRunEntry)
+            .where(inArray(invoiceRunEntry.timeEntryId, wanted))
+        ).map((t) => t.id)
+      : []
+  )
+
+  let recorded = 0
+  for (const r of planned) {
+    if (r.entryIds.some((id) => taken.has(id))) continue
+    const facts = l.facts.get(r.invoiceId)!
+    const to = r.windowTo
+    const from =
+      r.windowFrom && r.windowFrom < to
+        ? r.windowFrom
+        : r.windowFrom
+          ? new Date(to.getTime() - 1)
+          : EPOCH
+    const [run] = await tx
+      .insert(invoiceRun)
+      .values({
+        projectId: l.projectId,
+        windowFrom: from,
+        windowTo: to,
+        cutoffAt: r.sentAt,
+        status: "created",
+        source: "reconciled",
+        xeroInvoiceId: r.invoiceId,
+        xeroInvoiceNumber: r.number,
+        totalGbp: facts.subTotal ?? "0.00",
+        dueDate: facts.dueDate,
+      })
+      .returning({ id: invoiceRun.id })
+    if (r.entryIds.length)
+      await tx.insert(invoiceRunEntry).values(
+        r.entryIds.map((id) => ({
+          runId: run.id,
+          timeEntryId: id,
+          durationSeconds: l.entries.get(id)!,
+        }))
+      )
+    recorded++
+  }
+  return recorded
+}
+
+export type ApplyResult = { recorded: number; removed: number }
+
+/**
+ * Record each matched or resolved past invoice once as a `reconciled` run. A
+ * decision made after a run was recorded deletes that invoice's run and those
+ * of later invoices under the code, and they are rebuilt in the same
+ * transaction. The caller holds the `invoice` lease.
+ */
+export async function applyReconcileLocked(): Promise<ApplyResult> {
+  const total: ApplyResult = { recorded: 0, removed: 0 }
+  for (const l of await loadAll()) {
+    const stale = new Set(staleRunIds(l))
+    await db.transaction(async (tx) => {
+      if (stale.size)
+        await tx
+          .delete(invoiceRun)
+          .where(
+            and(
+              inArray(invoiceRun.id, [...stale]),
+              eq(invoiceRun.source, "reconciled")
+            )
+          )
+      total.recorded += await recordRuns(tx, l, stale)
+      total.removed += stale.size
+    })
+  }
+  return total
+}
+
+/** Settle pending runs, then reconcile, under the `invoice` lease. Busy when a create or another reconcile holds it. */
+export async function applyReconcile(): Promise<
+  { status: "busy" } | ({ status: "done" } & ApplyResult)
+> {
+  const held = await withInvoiceLease(async () => {
+    await settlePendingRuns()
+    return applyReconcileLocked()
+  })
+  return held ? { status: "done", ...held.value } : { status: "busy" }
+}
+
+/** Save a director's answer for an invoice, then rebuild what it changes. */
+export async function saveReconcileDecision(
+  xeroInvoiceId: string,
+  answer: unknown,
+  userId: string
+) {
+  const d = decisionSchema.parse(answer)
+  const values = {
+    kind: d.kind,
+    windowFrom: d.kind === "window" ? d.from : null,
+    windowTo: d.kind === "window" ? d.to : null,
+    decidedBy: userId,
+    decidedAt: sql`now()`,
+  }
+  await db
+    .insert(reconcileDecision)
+    .values({ xeroInvoiceId, ...values })
+    .onConflictDoUpdate({
+      target: reconcileDecision.xeroInvoiceId,
+      set: values,
+    })
+  return applyReconcile()
+}
