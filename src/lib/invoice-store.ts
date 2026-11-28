@@ -129,6 +129,22 @@ const endOfLondonDay = (date: string) =>
 
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
 
+/** The numbers the ledger holds for the project, which stay taken even if Xero later deletes the invoice. */
+const ledgerNumbers = (projectId: string) =>
+  db
+    .select({
+      number: invoiceRun.xeroInvoiceNumber,
+      status: invoiceRun.status,
+    })
+    .from(invoiceRun)
+    .where(
+      and(
+        eq(invoiceRun.projectId, projectId),
+        isNotNull(invoiceRun.xeroInvoiceNumber),
+        inArray(invoiceRun.status, ["pending", "created", "tagged"])
+      )
+    )
+
 /** The newest finish of the syncs a preview depends on: Xero invoices and Solidtime time. */
 async function lastCompleteSync(): Promise<Date | null> {
   const [[invoices], [solidtime]] = await Promise.all([
@@ -226,19 +242,7 @@ export async function previewInvoice(
             )
           )
       : Promise.resolve([]),
-    db
-      .select({
-        number: invoiceRun.xeroInvoiceNumber,
-        status: invoiceRun.status,
-      })
-      .from(invoiceRun)
-      .where(
-        and(
-          eq(invoiceRun.projectId, projectId),
-          isNotNull(invoiceRun.xeroInvoiceNumber),
-          inArray(invoiceRun.status, ["pending", "created", "tagged"])
-        )
-      ),
+    ledgerNumbers(projectId),
     lastCompleteSync(),
   ])
 
@@ -529,7 +533,8 @@ async function createLocked(
       "number_taken",
       `Invoice number ${number} is already in Xero.`
     )
-  if (nextInvoiceNumber(preview.code!, existing) !== number)
+  const held = await ledgerNumbers(projectId)
+  if (nextInvoiceNumber(preview.code!, [...existing, ...held]) !== number)
     return refuse(
       "number_changed",
       `The next invoice number is no longer ${number}.`
