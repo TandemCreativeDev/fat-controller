@@ -88,3 +88,35 @@ export async function xeroGet(
     return res.json()
   }
 }
+
+/**
+ * POST one Accounting API resource. Only `invoices.ts` calls this: the app's one
+ * write. A non-2xx answer throws `XeroApiError` with its status; a network
+ * failure throws as `fetch` does, so the caller can tell "refused" from "unknown".
+ */
+export async function xeroPost(
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {}
+): Promise<unknown> {
+  const { accessToken, tenantId } = await getAccessToken()
+  await throttle()
+  const res = await fetch(`${XERO_API_URL}/${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "xero-tenant-id": tenantId,
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  })
+  if (!res.ok)
+    throw new XeroApiError(
+      `Xero POST ${path} failed: ${res.status} ${(await res.text()).slice(0, 500)}`,
+      res.status
+    )
+  return res.json()
+}
