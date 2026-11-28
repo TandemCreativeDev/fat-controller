@@ -79,6 +79,7 @@ export const contactSchema = z.looseObject({
 const lineItemSchema = z.looseObject({
   LineItemID: z.string(),
   Description: str,
+  ItemCode: str,
   AccountCode: str,
   Quantity: num,
   UnitAmount: num,
@@ -273,6 +274,7 @@ export function mapInvoice(i: z.infer<typeof invoiceSchema>): {
       lineItemId: l.LineItemID,
       invoiceId: i.InvoiceID,
       description: l.Description ?? null,
+      itemCode: l.ItemCode || null,
       accountCode: l.AccountCode ?? null,
       quantity: decimal(l.Quantity),
       unitAmount: decimal(l.UnitAmount),
@@ -455,4 +457,29 @@ export function parseBankSummary(body: unknown): BankSummaryRow[] {
     })
   }
   return out
+}
+
+const historySchema = z.looseObject({
+  HistoryRecords: z.array(z.looseObject({ Changes: str, DateUTC: z.string() })),
+})
+
+/**
+ * When an invoice was last sent: the latest "Invoice Sent" that no later
+ * "Invoice Unsent" reverses, or null if it was never sent. Records are matched
+ * on `Changes`, never on `Details`.
+ */
+export function sentAtFromHistory(body: unknown): Date | null {
+  const events = historySchema
+    .parse(body)
+    .HistoryRecords.filter(
+      (r) => r.Changes === "Invoice Sent" || r.Changes === "Invoice Unsent"
+    )
+    .map((r) => ({
+      sent: r.Changes === "Invoice Sent",
+      at: parseXeroTimestamp(r.DateUTC),
+    }))
+    .sort((a, b) => a.at.getTime() - b.at.getTime())
+  let sentAt: Date | null = null
+  for (const e of events) sentAt = e.sent ? e.at : null
+  return sentAt
 }
