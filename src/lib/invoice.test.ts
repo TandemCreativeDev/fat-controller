@@ -20,7 +20,12 @@ describe("quantiseDays", () => {
   const eight = { hoursPerDay: 8, rounding: 0.5 }
 
   it.each([
-    ["38.6 hours at 7.5 h/day and 0.25 increment bills 5.25 days", 138960, defaults, "5.2500"],
+    [
+      "38.6 hours at 7.5 h/day and 0.25 increment bills 5.25 days",
+      138960,
+      defaults,
+      "5.2500",
+    ],
     ["zero duration", 0, defaults, "0.0000"],
     ["single second", 1, defaults, "0.0000"],
     ["one second below half an increment", 3374, defaults, "0.0000"],
@@ -184,10 +189,17 @@ describe("nextInvoiceNumber", () => {
 
   it.each([
     ["no previous invoice", [], "99-901-I01"],
-    ["after the highest, not the count", live("99-901-I01", "99-901-I07"), "99-901-I08"],
+    [
+      "after the highest, not the count",
+      live("99-901-I01", "99-901-I07"),
+      "99-901-I08",
+    ],
     [
       "a deleted invoice is ignored",
-      [...live("99-901-I01", "99-901-I07"), { number: "99-901-I08", status: "DELETED" }],
+      [
+        ...live("99-901-I01", "99-901-I07"),
+        { number: "99-901-I08", status: "DELETED" },
+      ],
       "99-901-I08",
     ],
     [
@@ -197,12 +209,36 @@ describe("nextInvoiceNumber", () => {
     ],
     ["I99 rolls over to I100", live("99-901-I98", "99-901-I99"), "99-901-I100"],
     ["order does not matter", live("99-901-I10", "99-901-I02"), "99-901-I11"],
-    ["another project's numbers are ignored", live("99-902-I05", "99-901-I01"), "99-901-I02"],
-    ["a non-numeric suffix is ignored", live("99-901-I04", "99-901-Ixx", "99-901-I05-copy"), "99-901-I05"],
-    ["a signed suffix is ignored", live("99-901-I02", "99-901-I+50", "99-901-I-3"), "99-901-I03"],
-    ["a number in another case counts", live("99-901-I02", "99-901-i09"), "99-901-I10"],
-    ["a draft counts", [{ number: "99-901-I03", status: "DRAFT" }], "99-901-I04"],
-    ["a missing number is ignored", [{ number: null, status: "DRAFT" }], "99-901-I01"],
+    [
+      "another project's numbers are ignored",
+      live("99-902-I05", "99-901-I01"),
+      "99-901-I02",
+    ],
+    [
+      "a non-numeric suffix is ignored",
+      live("99-901-I04", "99-901-Ixx", "99-901-I05-copy"),
+      "99-901-I05",
+    ],
+    [
+      "a signed suffix is ignored",
+      live("99-901-I02", "99-901-I+50", "99-901-I-3"),
+      "99-901-I03",
+    ],
+    [
+      "a number in another case counts",
+      live("99-901-I02", "99-901-i09"),
+      "99-901-I10",
+    ],
+    [
+      "a draft counts",
+      [{ number: "99-901-I03", status: "DRAFT" }],
+      "99-901-I04",
+    ],
+    [
+      "a missing number is ignored",
+      [{ number: null, status: "DRAFT" }],
+      "99-901-I01",
+    ],
   ])("%s", (_name, existing, expected) => {
     expect(nextInvoiceNumber("99-901", existing)).toBe(expected)
   })
