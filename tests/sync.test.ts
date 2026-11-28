@@ -290,10 +290,6 @@ describe("runSync", () => {
     ).toEqual(["100.0000", "250.0000"])
 
     items = [item(1, 120), item(2, 250)]
-    await db
-      .update(syncCursor)
-      .set({ modifiedSince: null })
-      .where(eq(syncCursor.resource, "items"))
     mockXero()
     await runSync("cron", 60_000)
 
@@ -302,5 +298,15 @@ describe("runSync", () => {
     expect(rows.find((r) => r.code === "ITEM-1")?.salesUnitPrice).toBe(
       "120.0000"
     )
+  })
+
+  it("drops an item deleted in Xero, even when a new one reuses its code", async () => {
+    await runSync("manual", 60_000)
+    items = [{ ...item(3, 90), Code: "ITEM-1" }]
+    mockXero()
+    const result = await runSync("cron", 60_000)
+    expect(result.status).toBe("done")
+    const rows = await db.select().from(xeroItem)
+    expect(rows.map((r) => r.code)).toEqual(["ITEM-1"])
   })
 })
