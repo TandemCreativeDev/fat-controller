@@ -11,6 +11,9 @@ const to = new Date("2026-03-15T00:00:00Z")
 
 let projectId: string
 
+/** Drizzle wraps the driver error, so the constraint name sits on `cause`. */
+const violates = (constraint: string) => ({ cause: { constraint } })
+
 const run = (over: Partial<typeof invoiceRun.$inferInsert> = {}) => ({
   id: randomUUID(),
   projectId,
@@ -50,7 +53,7 @@ describe("invoice ledger constraints", () => {
 
     await expect(
       db.insert(invoiceRunEntry).values(entry(b.id, { timeEntryId }))
-    ).rejects.toThrow(/invoice_run_entry_time_entry_id_key|unique/i)
+    ).rejects.toMatchObject(violates("invoice_run_entry_time_entry_id_key"))
 
     await db.delete(invoiceRunEntry)
     await expect(
@@ -63,16 +66,16 @@ describe("invoice ledger constraints", () => {
     await db.insert(invoiceRun).values(run({ xeroInvoiceNumber: "INV-1" }))
     await expect(
       db.insert(invoiceRun).values(run({ xeroInvoiceNumber: "INV-1" }))
-    ).rejects.toThrow(/invoice_run_xero_invoice_number_key|unique/i)
+    ).rejects.toMatchObject(violates("invoice_run_xero_invoice_number_key"))
   })
 
   it("requires the window to start before it ends", async () => {
     await expect(
       db.insert(invoiceRun).values(run({ windowFrom: to, windowTo: from }))
-    ).rejects.toThrow(/invoice_run_window_order|check/i)
+    ).rejects.toMatchObject(violates("invoice_run_window_order"))
     await expect(
       db.insert(invoiceRun).values(run({ windowFrom: from, windowTo: from }))
-    ).rejects.toThrow(/invoice_run_window_order|check/i)
+    ).rejects.toMatchObject(violates("invoice_run_window_order"))
     await expect(db.insert(invoiceRun).values(run())).resolves.toBeDefined()
   })
 
@@ -80,7 +83,7 @@ describe("invoice ledger constraints", () => {
     for (const status of ["created", "tagged"] as const)
       await expect(
         db.insert(invoiceRun).values(run({ status }))
-      ).rejects.toThrow(/invoice_run_created_has_invoice|check/i)
+      ).rejects.toMatchObject(violates("invoice_run_created_has_invoice"))
     await expect(
       db
         .insert(invoiceRun)
@@ -97,7 +100,7 @@ describe("invoice ledger constraints", () => {
     for (const durationSeconds of [0, -60])
       await expect(
         db.insert(invoiceRunEntry).values(entry(r.id, { durationSeconds }))
-      ).rejects.toThrow(/invoice_run_entry_duration_positive|check/i)
+      ).rejects.toMatchObject(violates("invoice_run_entry_duration_positive"))
     await expect(
       db.insert(invoiceRunEntry).values(entry(r.id))
     ).resolves.toBeDefined()
