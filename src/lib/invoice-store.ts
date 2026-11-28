@@ -357,7 +357,7 @@ export async function previewInvoice(
   if (entryRows.length === 0)
     problem("no_entries", "There is no unbilled time in this window.")
   if (!syncedAt || londonDate(syncedAt) < today)
-    problem("sync_stale", "Xero and Solidtime have not synced since yesterday.")
+    problem("sync_stale", "Xero and Solidtime have not both synced today.")
 
   const split = proj.invoiceLineSplit
   const names = new Map(members.map((m) => [m.userId, m.name]))
@@ -422,7 +422,7 @@ export async function previewInvoice(
               kind: "logged_late" as const,
               count: late[0].count,
               hours: hoursOf(late[0].seconds),
-              message: `${late[0].count} entries (${hoursOf(late[0].seconds)} hours) were logged after an invoice passed them and are not on any invoice.`,
+              message: `${late[0].count} ${late[0].count === 1 ? "entry" : "entries"} (${hoursOf(late[0].seconds)} hours) logged after an invoice passed ${late[0].count === 1 ? "it is" : "them are"} not on any invoice.`,
             },
           ]
         : [],
