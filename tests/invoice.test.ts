@@ -191,6 +191,7 @@ async function addRun(o: {
   cutoffAt: string
   number: string
   entryIds?: string[]
+  xeroInvoiceId?: string
 }) {
   const runId = randomUUID()
   await db.insert(invoiceRun).values({
@@ -201,7 +202,7 @@ async function addRun(o: {
     cutoffAt: new Date(o.cutoffAt),
     status: "created",
     source: "scheduled",
-    xeroInvoiceId: randomUUID(),
+    xeroInvoiceId: o.xeroInvoiceId ?? randomUUID(),
     xeroInvoiceNumber: o.number,
     totalGbp: "100.00",
   })
@@ -233,6 +234,7 @@ async function addXeroInvoice(number: string, date: string) {
     itemCode: "DAY",
     quantity: "50",
   })
+  return invoiceId
 }
 
 const fresh = () => previewInvoice(projectId, UNTIL)
@@ -382,6 +384,23 @@ describe("previewInvoice: the window", () => {
       expect.objectContaining({ kind: "flagged_invoices", count: 2 }),
     ])
     expect(preview.invoiceNumber).toBe("99-901-I04")
+  })
+
+  it("does not warn about an invoice the ledger already holds, even when it no longer matches", async () => {
+    const invoiceId = await addXeroInvoice("99-901-I01", "2026-03-10")
+    const reconciled = await addRun({
+      cutoffAt: "2026-03-10T23:59:59.999Z",
+      number: "99-901-I01",
+      xeroInvoiceId: invoiceId,
+    })
+    await db
+      .update(invoiceRun)
+      .set({ source: "reconciled" })
+      .where(eq(invoiceRun.id, reconciled))
+
+    const preview = await fresh()
+
+    expect(preview.warnings).toEqual([])
   })
 
   it("starts after the last run when that is later than the last invoice", async () => {
