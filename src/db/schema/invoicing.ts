@@ -15,6 +15,7 @@ import {
 
 import { user } from "./auth"
 import { project } from "./forecast"
+import { xeroInvoice } from "./xero"
 
 const money = (name: string) => numeric(name, { precision: 14, scale: 2 })
 const tstz = (name: string) => timestamp(name, { withTimezone: true })
@@ -28,6 +29,7 @@ export const invoiceRunStatus = pgEnum("invoice_run_status", [
 export const invoiceRunSource = pgEnum("invoice_run_source", [
   "scheduled",
   "manual",
+  "reconciled",
 ])
 export const invoiceEntryTagStatus = pgEnum("invoice_entry_tag_status", [
   "untagged",
@@ -98,5 +100,43 @@ export const invoiceRunEntry = pgTable(
     primaryKey({ columns: [t.runId, t.timeEntryId] }),
     unique("invoice_run_entry_time_entry_id_key").on(t.timeEntryId),
     check("invoice_run_entry_duration_positive", sql`${t.durationSeconds} > 0`),
+  ]
+)
+
+export const reconcileDecisionKind = pgEnum("reconcile_decision_kind", [
+  "window",
+  "lump_sum",
+  "skip",
+])
+
+/**
+ * A director's answer for a past Xero invoice the reconcile could not match:
+ * `window` claims the time entries starting within the dates, `lump_sum` keeps
+ * the invoice's own window whatever its figures, `skip` says it billed no
+ * tracked time.
+ */
+export const reconcileDecision = pgTable(
+  "reconcile_decision",
+  {
+    xeroInvoiceId: uuid("xero_invoice_id")
+      .primaryKey()
+      .references(() => xeroInvoice.invoiceId, { onDelete: "cascade" }),
+    kind: reconcileDecisionKind("kind").notNull(),
+    windowFrom: date("window_from"),
+    windowTo: date("window_to"),
+    decidedBy: text("decided_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    decidedAt: tstz("decided_at").notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "reconcile_decision_window_dates",
+      sql`(${t.kind} = 'window' and ${t.windowFrom} is not null and ${t.windowTo} is not null) or (${t.kind} <> 'window' and ${t.windowFrom} is null and ${t.windowTo} is null)`
+    ),
+    check(
+      "reconcile_decision_window_order",
+      sql`${t.windowFrom} <= ${t.windowTo}`
+    ),
   ]
 )
