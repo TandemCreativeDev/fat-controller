@@ -541,8 +541,8 @@ describe("createInvoice", () => {
         ItemCode: "DAY",
         Description: "Example Build",
         Quantity: 1.5,
-        UnitAmount: 400,
-        LineAmount: 600,
+        UnitAmount: "400.00",
+        LineAmount: "600.00",
         TaxType: "OUTPUT2",
       },
     ])

@@ -139,9 +139,6 @@ export type DraftInvoice = {
   }[]
 }
 
-/** Money and quantities are decimal strings until this point; JSON carries them as exact numbers. */
-const asNumber = (decimal: string) => Number(decimal)
-
 /**
  * Create a draft sales invoice. The body never carries a `Status`, so Xero
  * stores a draft; the run id as `Idempotency-Key` makes a retry harmless.
@@ -160,9 +157,9 @@ export async function postDraftInvoice(
     LineItems: inv.lines.map((l) => ({
       ItemCode: l.itemCode,
       Description: l.description,
-      Quantity: asNumber(l.quantity),
-      UnitAmount: asNumber(l.unitAmount),
-      LineAmount: asNumber(l.lineAmount),
+      Quantity: Number(l.quantity),
+      UnitAmount: l.unitAmount,
+      LineAmount: l.lineAmount,
       TaxType: l.taxType,
     })),
   }
