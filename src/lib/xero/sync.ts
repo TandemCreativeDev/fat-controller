@@ -379,8 +379,8 @@ async function syncResource(
 
 /**
  * Read the history of each authorised or paid sales invoice under an active
- * project's code that has no sent time yet, and store when it was sent. An
- * invoice never sent stays null and is read again next time. Stops starting
+ * project's code that Xero marks as sent but has no sent time yet, and store
+ * when it was sent. An invoice Xero never sent costs no call. Stops starting
  * invoices at the deadline; the next pass carries on.
  */
 async function syncInvoiceSentTimes(
@@ -405,6 +405,7 @@ async function syncInvoiceSentTimes(
           eq(xeroInvoice.type, "ACCREC"),
           inArray(xeroInvoice.status, ["AUTHORISED", "PAID"]),
           isNull(xeroInvoice.sentAt),
+          sql`${xeroInvoice.raw}->>'SentToContact' = 'true'`,
           sql`exists (select 1 from project p where p.active and p.code is not null and starts_with(upper(${xeroInvoice.invoiceNumber}), upper(p.code) || '-I'))`
         )
       )
