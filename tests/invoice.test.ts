@@ -685,9 +685,13 @@ describe("createInvoice", () => {
 
     const [settled] = await runs()
     expect(settled).toMatchObject({
-      status: "created",
+      status: "tagged",
       xeroInvoiceId: xeroInvoices[0].InvoiceID,
     })
+    expect((await runRows()).map((r) => r.tagStatus)).toEqual([
+      "tagged",
+      "tagged",
+    ])
     expect(await runs()).toHaveLength(1)
     expect(posts()).toHaveLength(1)
   })

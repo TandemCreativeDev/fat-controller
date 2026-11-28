@@ -485,7 +485,7 @@ async function markCreated(runId: string, xeroId: string, number: string) {
     .where(eq(invoiceRun.id, runId))
 }
 
-/** A pending run's invoice exists in Xero or it doesn't: look it up by the run id it was sent as. */
+/** A pending run's invoice exists in Xero or it doesn't: look it up by the run id it was sent as, and tag a found one's entries. */
 async function settlePendingRuns() {
   const pending = await db
     .select({ id: invoiceRun.id, number: invoiceRun.xeroInvoiceNumber })
@@ -495,8 +495,10 @@ async function settlePendingRuns() {
     const live = (await listInvoicesByReference(run.id)).find((i) =>
       isLive(i.status)
     )
-    if (live) await markCreated(run.id, live.id, live.number ?? run.number!)
-    else
+    if (live) {
+      await markCreated(run.id, live.id, live.number ?? run.number!)
+      await retagRun(run.id).catch(() => undefined)
+    } else
       await markFailed(
         run.id,
         "Left pending, and no invoice with this reference exists in Xero."
