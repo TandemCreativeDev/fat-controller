@@ -1,0 +1,757 @@
+import { randomUUID } from "node:crypto"
+
+import { eq, sql } from "drizzle-orm"
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { db, pool } from "@/db"
+import {
+  invoiceRun,
+  invoiceRunEntry,
+  project,
+  projectSolidtime,
+  settings,
+  solidtimeMember,
+  solidtimeProject,
+  solidtimeTimeEntry,
+  syncCursor,
+  syncRun,
+  user,
+  xeroConnection,
+  xeroInvoice,
+  xeroItem,
+} from "@/db/schema"
+import { env } from "@/env"
+import { encrypt, parseKey } from "@/lib/crypto"
+import { londonDate } from "@/lib/forecast"
+import { resetThrottle } from "@/lib/xero/client"
+
+vi.hoisted(() => {
+  process.env.SOLIDTIME_API_URL = "https://solidtime.example.com"
+  process.env.SOLIDTIME_API_TOKEN = "test-token"
+  process.env.SOLIDTIME_ORGANIZATION_ID = "org-1"
+})
+
+const { createInvoice, previewInvoice } = await import("@/lib/invoice-store")
+const { retagRun } = await import("@/lib/solidtime/tags")
+
+const id = (kind: number, n: number) =>
+  `eeeeeeee-${String(kind).padStart(4, "0")}-4000-8000-${String(n).padStart(12, "0")}`
+const ENTRY = (n: number) => id(1, n)
+const TENANT = id(2, 1)
+const CONTACT = id(3, 1)
+const ST_PROJECT = id(4, 1)
+const ST_OTHER_PROJECT = id(4, 2)
+const ALICE = id(5, 1)
+const BOB = id(5, 2)
+const ITEM = id(6, 1)
+
+const UNTIL = new Date("2026-06-30T23:00:00Z")
+const HOUR = 3600
+
+let projectId: string
+let calls: { method: string; url: URL; headers: Headers; body: unknown }[] = []
+let xeroInvoices: {
+  InvoiceID: string
+  InvoiceNumber: string
+  Reference: string
+  Status: string
+}[] = []
+let postBehaviour: "ok" | "reject" | "network" | "network-after-create" = "ok"
+let patchFailures = 0
+let solidtimeTags: { id: string; name: string }[] = []
+let entryTags = new Map<string, string[]>()
+
+const posts = () =>
+  calls.filter(
+    (c) => c.method === "POST" && c.url.pathname.endsWith("/Invoices")
+  )
+const patches = () => calls.filter((c) => c.method === "PATCH")
+
+function respond(url: URL, init: RequestInit | undefined) {
+  const method = init?.method ?? "GET"
+  const headers = new Headers(init?.headers)
+  const body = init?.body ? JSON.parse(String(init.body)) : undefined
+  calls.push({ method, url, headers, body })
+  const path = url.pathname
+
+  if (url.host === "api.xero.com") {
+    const where = url.searchParams.get("where") ?? ""
+    if (path.endsWith("/Items/DAY"))
+      return Response.json({
+        Items: [
+          {
+            Code: "DAY",
+            IsSold: true,
+            SalesDetails: { UnitPrice: 400, TaxType: "OUTPUT2" },
+          },
+        ],
+      })
+    if (method === "POST") {
+      if (postBehaviour === "reject")
+        return new Response("invalid", { status: 400 })
+      const created = {
+        InvoiceID: randomUUID(),
+        InvoiceNumber: body.InvoiceNumber,
+        Reference: body.Reference,
+        Status: "DRAFT",
+      }
+      if (postBehaviour === "network") throw new TypeError("fetch failed")
+      xeroInvoices.push(created)
+      if (postBehaviour === "network-after-create")
+        throw new TypeError("fetch failed")
+      return Response.json({ Invoices: [created] })
+    }
+    const prefix = /StartsWith\("(.+)"\)/.exec(where)?.[1]
+    const reference = /Reference=="(.+)"/.exec(where)?.[1]
+    return Response.json({
+      Invoices: xeroInvoices.filter((i) =>
+        prefix
+          ? i.InvoiceNumber.toUpperCase().startsWith(prefix)
+          : i.Reference === reference
+      ),
+      pagination: { pageCount: 1 },
+    })
+  }
+
+  if (path.endsWith("/tags")) {
+    if (method === "POST") {
+      const tag = { id: `tag-${body.name}`, name: body.name }
+      solidtimeTags.push(tag)
+      return Response.json({ data: tag })
+    }
+    return Response.json({ data: solidtimeTags, meta: { last_page: 1 } })
+  }
+  if (path.endsWith("/time-entries")) {
+    if (method === "PATCH") {
+      if (patchFailures > 0) {
+        patchFailures--
+        return new Response("boom", { status: 500 })
+      }
+      for (const entryId of body.ids) entryTags.set(entryId, body.changes.tags)
+      return Response.json({ success: body.ids, error: [] })
+    }
+    return Response.json({
+      data: [...entryTags].map(([entryId, tags]) => ({ id: entryId, tags })),
+      meta: { total: entryTags.size },
+    })
+  }
+  return new Response("unexpected", { status: 500 })
+}
+
+const stubFetch = vi.fn(async (input: string | URL, init?: RequestInit) =>
+  respond(new URL(String(input)), init)
+)
+
+type EntryOptions = {
+  start: string
+  seconds?: number
+  billable?: boolean
+  running?: boolean
+  userId?: string
+  projectId?: string
+}
+let entryCount = 0
+async function addEntry(o: EntryOptions) {
+  const entryId = ENTRY(++entryCount)
+  const start = new Date(o.start)
+  const seconds = o.seconds ?? HOUR
+  await db.insert(solidtimeTimeEntry).values({
+    id: entryId,
+    userId: o.userId ?? ALICE,
+    projectId: o.projectId ?? ST_PROJECT,
+    start,
+    end: o.running ? null : new Date(start.getTime() + seconds * 1000),
+    durationSeconds: o.running ? 0 : seconds,
+    billable: o.billable ?? true,
+    type: "work",
+    raw: {},
+  })
+  entryTags.set(entryId, [])
+  return entryId
+}
+
+/** A run and its entries recorded straight into the ledger, as an earlier invoice. */
+async function addRun(o: {
+  cutoffAt: string
+  number: string
+  entryIds?: string[]
+}) {
+  const runId = randomUUID()
+  await db.insert(invoiceRun).values({
+    id: runId,
+    projectId,
+    windowFrom: new Date("2026-01-01T00:00:00Z"),
+    windowTo: new Date(o.cutoffAt),
+    cutoffAt: new Date(o.cutoffAt),
+    status: "created",
+    source: "scheduled",
+    xeroInvoiceId: randomUUID(),
+    xeroInvoiceNumber: o.number,
+    totalGbp: "100.00",
+  })
+  if (o.entryIds?.length)
+    await db.insert(invoiceRunEntry).values(
+      o.entryIds.map((timeEntryId) => ({
+        runId,
+        timeEntryId,
+        durationSeconds: HOUR,
+      }))
+    )
+  return runId
+}
+
+async function addXeroInvoice(number: string, date: string) {
+  await db.insert(xeroInvoice).values({
+    invoiceId: randomUUID(),
+    type: "ACCREC",
+    invoiceNumber: number,
+    date,
+    status: "AUTHORISED",
+    raw: {},
+  })
+}
+
+const fresh = () => previewInvoice(projectId, UNTIL)
+const kinds = (p: Awaited<ReturnType<typeof fresh>>) =>
+  p.problems.map((x) => x.kind)
+
+async function createNow() {
+  const preview = await fresh()
+  return createInvoice(projectId, UNTIL, preview.fingerprint, {
+    source: "scheduled",
+  })
+}
+
+const runs = () => db.select().from(invoiceRun)
+const runRows = () => db.select().from(invoiceRunEntry)
+
+beforeEach(async () => {
+  await db.execute(
+    sql`truncate invoice_run, invoice_run_entry, project, project_solidtime, solidtime_time_entry, solidtime_member, solidtime_project, xero_connection, xero_item, xero_invoice, xero_invoice_line, sync_cursor, sync_run, sync_lock, settings, "user" restart identity cascade`
+  )
+  entryCount = 0
+  calls = []
+  xeroInvoices = []
+  postBehaviour = "ok"
+  patchFailures = 0
+  solidtimeTags = []
+  entryTags = new Map()
+  stubFetch.mockClear()
+  resetThrottle()
+  vi.stubGlobal("fetch", stubFetch)
+
+  const key = parseKey(env.TOKEN_ENCRYPTION_KEY!)
+  await db.insert(xeroConnection).values({
+    tenantId: TENANT,
+    tenantName: "Demo Co",
+    refreshTokenEnc: encrypt("refresh", key),
+    accessTokenEnc: encrypt("access", key),
+    accessTokenExpiresAt: new Date(Date.now() + 30 * 60_000),
+    scopes: "openid accounting.invoices accounting.contacts.read",
+  })
+  await db
+    .insert(settings)
+    .values({ key: "forecast_start_date", value: "2026-01-01" })
+  const [p] = await db
+    .insert(project)
+    .values({
+      code: "99-901",
+      name: "Example Build",
+      xeroContactId: CONTACT,
+      chargeRateGbp: "400.00",
+      xeroItemCode: "DAY",
+      paymentTermsDays: 30,
+    })
+    .returning({ id: project.id })
+  projectId = p.id
+  await db.insert(solidtimeProject).values([
+    { id: ST_PROJECT, name: "Build", raw: { billable_rate: 5333 } },
+    { id: ST_OTHER_PROJECT, name: "Other", raw: {} },
+  ])
+  await db
+    .insert(projectSolidtime)
+    .values({ solidtimeProjectId: ST_PROJECT, projectId })
+  await db.insert(solidtimeMember).values([
+    { id: id(7, 1), userId: ALICE, name: "Alice Example", raw: {} },
+    { id: id(7, 2), userId: BOB, name: "Bob Example", raw: {} },
+  ])
+  await db.insert(xeroItem).values({
+    itemId: ITEM,
+    code: "DAY",
+    isSold: true,
+    salesUnitPrice: "400.0000",
+    raw: {},
+  })
+  await db
+    .insert(syncCursor)
+    .values({ resource: "invoices", lastCompletedAt: new Date() })
+  await db
+    .insert(syncRun)
+    .values({ trigger: "cron", resource: "solidtime", finishedAt: new Date() })
+})
+
+afterAll(async () => {
+  vi.unstubAllGlobals()
+  await pool.end()
+})
+
+describe("previewInvoice: the window", () => {
+  it("bills every finished unbilled entry after the later of the last run and the last Xero invoice", async () => {
+    const lateOne = await addEntry({ start: "2026-03-09T09:00:00Z" })
+    const lateTwo = await addEntry({ start: "2026-03-12T09:00:00Z" })
+    const before = await addEntry({ start: "2026-03-02T09:00:00Z" })
+    const included = await addEntry({ start: "2026-03-15T09:00:00Z" })
+    const notBillable = await addEntry({
+      start: "2026-03-16T09:00:00Z",
+      billable: false,
+    })
+    const billed = await addEntry({ start: "2026-03-18T09:00:00Z" })
+    await addEntry({ start: "2026-03-17T09:00:00Z", running: true })
+    await addEntry({ start: "2026-07-01T09:00:00Z" })
+    await addEntry({
+      start: "2026-03-20T09:00:00Z",
+      projectId: ST_OTHER_PROJECT,
+    })
+    await addRun({
+      cutoffAt: "2026-03-10T12:00:00Z",
+      number: "99-901-I01",
+      entryIds: [before, billed],
+    })
+    await addXeroInvoice("99-901-I02", "2026-03-14")
+    await addXeroInvoice("99-902-I09", "2026-03-30")
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id).sort()).toEqual(
+      [included, notBillable].sort()
+    )
+    expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
+    expect(preview.warnings).toEqual([
+      expect.objectContaining({ kind: "logged_late", count: 2, hours: "2.00" }),
+    ])
+    expect([lateOne, lateTwo]).not.toContain(preview.entries[0].id)
+    expect(preview.invoiceNumber).toBe("99-901-I03")
+    expect(stubFetch).not.toHaveBeenCalled()
+  })
+
+  it("starts after the last run when that is later than the last invoice", async () => {
+    await addEntry({ start: "2026-03-15T09:00:00Z" })
+    const later = await addEntry({ start: "2026-03-21T09:00:00Z" })
+    await addRun({ cutoffAt: "2026-03-20T12:00:00Z", number: "99-901-I01" })
+    await addXeroInvoice("99-901-I02", "2026-03-14")
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([later])
+    expect(stubFetch).not.toHaveBeenCalled()
+  })
+
+  it("ignores a run that is not created or tagged, and begins at the forecast start with neither", async () => {
+    const early = await addEntry({ start: "2026-01-05T09:00:00Z" })
+    await addEntry({ start: "2025-12-31T09:00:00Z" })
+    await db.insert(invoiceRun).values({
+      projectId,
+      windowFrom: new Date("2026-01-01T00:00:00Z"),
+      windowTo: new Date("2026-06-01T00:00:00Z"),
+      cutoffAt: new Date("2026-06-01T00:00:00Z"),
+      status: "pending",
+      source: "scheduled",
+      totalGbp: "1.00",
+    })
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([early])
+    expect(preview.invoiceNumber).toBe("99-901-I01")
+  })
+
+  it("prices the days, the Solidtime total and the difference", async () => {
+    await addEntry({ start: "2026-03-02T09:00:00Z", seconds: 7.5 * HOUR })
+
+    const preview = await fresh()
+
+    expect(preview).toMatchObject({
+      totalDays: "1.0000",
+      totalGbp: "400.00",
+      solidtimeTotalGbp: "399.98",
+      differenceGbp: "0.02",
+      dueDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    })
+    expect(preview.lines).toEqual([
+      expect.objectContaining({
+        description: "Example Build",
+        days: "1.0000",
+        totalGbp: "400.00",
+      }),
+    ])
+  })
+
+  it("bills one line per person, and caps the days", async () => {
+    await db
+      .update(project)
+      .set({ invoiceLineSplit: "member", maxDaysPerInvoice: "1.5" })
+      .where(eq(project.id, projectId))
+    await addEntry({ start: "2026-03-02T09:00:00Z", seconds: 15 * HOUR })
+    await addEntry({
+      start: "2026-03-03T09:00:00Z",
+      seconds: 7.5 * HOUR,
+      userId: BOB,
+    })
+
+    const preview = await fresh()
+
+    expect(preview.lines.map((l) => [l.description, l.days])).toEqual([
+      ["Alice Example", "1.0000"],
+      ["Bob Example", "0.5000"],
+    ])
+    expect(preview.totalDays).toBe("1.5000")
+    expect(preview.entries).toHaveLength(2)
+  })
+})
+
+describe("previewInvoice: blocking problems", () => {
+  beforeEach(async () => {
+    await addEntry({ start: "2026-03-02T09:00:00Z" })
+  })
+
+  it("has none for a clean project, and sends no request", async () => {
+    const preview = await fresh()
+    expect(preview.problems).toEqual([])
+    expect(stubFetch).not.toHaveBeenCalled()
+  })
+
+  const setProject = (values: Partial<typeof project.$inferInsert>) =>
+    db.update(project).set(values).where(eq(project.id, projectId))
+
+  it.each([
+    [
+      "no Xero connection",
+      "no_xero_connection",
+      () => db.delete(xeroConnection),
+    ],
+    [
+      "a connection without the write scope",
+      "missing_write_scope",
+      () =>
+        db
+          .update(xeroConnection)
+          .set({ scopes: "accounting.invoices.read accounting.contacts.read" }),
+    ],
+    [
+      "an inactive project",
+      "project_inactive",
+      () => setProject({ active: false }),
+    ],
+    [
+      "an internal project",
+      "project_internal",
+      () => setProject({ kind: "internal" }),
+    ],
+    ["no code", "missing_code", () => setProject({ code: null })],
+    [
+      "no contact",
+      "missing_contact",
+      () => setProject({ xeroContactId: null }),
+    ],
+    ["no rate", "missing_rate", () => setProject({ chargeRateGbp: null })],
+    ["no item", "missing_item", () => setProject({ xeroItemCode: null })],
+    [
+      "an item Xero does not have",
+      "item_not_in_xero",
+      () => db.delete(xeroItem),
+    ],
+    [
+      "an item that is not sold",
+      "item_not_sold",
+      () => db.update(xeroItem).set({ isSold: false }),
+    ],
+    [
+      "an item at another price",
+      "item_price_differs",
+      () => db.update(xeroItem).set({ salesUnitPrice: "425.0000" }),
+    ],
+    [
+      "a timer running",
+      "timer_running",
+      () => addEntry({ start: "2026-03-03T09:00:00Z", running: true }),
+    ],
+    ["no entries", "no_entries", () => db.delete(solidtimeTimeEntry)],
+    [
+      "a sync older than today",
+      "sync_stale",
+      () =>
+        db
+          .update(syncCursor)
+          .set({ lastCompletedAt: new Date(Date.now() - 3 * 86_400_000) }),
+    ],
+    [
+      "a Solidtime sync older than today",
+      "sync_stale",
+      () =>
+        db
+          .update(syncRun)
+          .set({ finishedAt: new Date(Date.now() - 3 * 86_400_000) }),
+    ],
+  ] as const)("blocks on %s", async (_name, kind, break_) => {
+    await break_()
+
+    const preview = await fresh()
+
+    expect(kinds(preview)).toContain(kind)
+    expect(stubFetch).not.toHaveBeenCalled()
+  })
+})
+
+describe("createInvoice", () => {
+  beforeEach(async () => {
+    await addEntry({ start: "2026-03-02T09:00:00Z", seconds: 7.5 * HOUR })
+    await addEntry({ start: "2026-03-03T09:00:00Z", seconds: 3 * HOUR })
+  })
+
+  it("posts one draft and records it with its entries", async () => {
+    await db.update(project).set({ invoiceTagTemplate: "" })
+    const [{ id: userId }] = await db
+      .insert(user)
+      .values({ id: "u1", name: "Dir Example", email: "dir@example.com" })
+      .returning({ id: user.id })
+    const preview = await fresh()
+
+    const result = await createInvoice(projectId, UNTIL, preview.fingerprint, {
+      source: "manual",
+      userId,
+    })
+
+    expect(result).toMatchObject({ ok: true, invoiceNumber: "99-901-I01" })
+    expect(posts()).toHaveLength(1)
+    const [post] = posts()
+    const [run] = await runs()
+    expect(post.body).not.toHaveProperty("Status")
+    expect(post.body).toMatchObject({
+      Type: "ACCREC",
+      Reference: run.id,
+      InvoiceNumber: "99-901-I01",
+      LineAmountTypes: "Exclusive",
+      Contact: { ContactID: CONTACT },
+      Date: londonDate(new Date()),
+      DueDate: preview.dueDate,
+    })
+    expect(post.headers.get("Idempotency-Key")).toBe(run.id)
+    expect((post.body as { LineItems: unknown[] }).LineItems).toEqual([
+      {
+        ItemCode: "DAY",
+        Description: "Example Build",
+        Quantity: 1.5,
+        UnitAmount: 400,
+        LineAmount: 600,
+        TaxType: "OUTPUT2",
+      },
+    ])
+    expect(run).toMatchObject({
+      status: "created",
+      source: "manual",
+      createdBy: userId,
+      xeroInvoiceNumber: "99-901-I01",
+      totalGbp: "600.00",
+      cutoffAt: UNTIL,
+    })
+    expect(run.xeroInvoiceId).toBe(xeroInvoices[0].InvoiceID)
+    expect((await runRows()).map((r) => r.timeEntryId).sort()).toEqual(
+      preview.entries.map((e) => e.id).sort()
+    )
+  })
+
+  it("tags the entries and marks the run tagged", async () => {
+    const result = await createNow()
+
+    expect(result).toMatchObject({ ok: true, status: "tagged" })
+    const [run] = await runs()
+    expect(run.status).toBe("tagged")
+    expect((await runRows()).every((r) => r.tagStatus === "tagged")).toBe(true)
+    expect([...entryTags.values()]).toEqual([
+      ["tag-99-901-I01"],
+      ["tag-99-901-I01"],
+    ])
+  })
+
+  it("makes one invoice when two creates of the same preview run at once", async () => {
+    const preview = await fresh()
+    const create = () =>
+      createInvoice(projectId, UNTIL, preview.fingerprint, {
+        source: "scheduled",
+      })
+
+    const results = await Promise.all([create(), create()])
+
+    expect(posts()).toHaveLength(1)
+    expect(await runs()).toHaveLength(1)
+    expect(results.filter((r) => r.ok)).toHaveLength(1)
+    expect(results.find((r) => !r.ok)).toMatchObject({
+      ok: false,
+      reason: "busy",
+    })
+  })
+
+  describe("refuses, posting nothing,", () => {
+    const refused = async (result: Awaited<ReturnType<typeof createNow>>) => {
+      expect(posts()).toHaveLength(0)
+      expect(await runs()).toHaveLength(0)
+      return result
+    }
+
+    it("when the preview changed", async () => {
+      const preview = await fresh()
+      await addEntry({ start: "2026-03-04T09:00:00Z" })
+
+      const result = await createInvoice(
+        projectId,
+        UNTIL,
+        preview.fingerprint,
+        { source: "scheduled" }
+      )
+
+      expect(await refused(result)).toMatchObject({ reason: "changed" })
+    })
+
+    it("when the next number changed", async () => {
+      xeroInvoices.push({
+        InvoiceID: randomUUID(),
+        InvoiceNumber: "99-901-I05",
+        Reference: "by hand",
+        Status: "AUTHORISED",
+      })
+
+      expect(await refused(await createNow())).toMatchObject({
+        reason: "number_changed",
+      })
+    })
+
+    it("when another invoice holds the number", async () => {
+      xeroInvoices.push({
+        InvoiceID: randomUUID(),
+        InvoiceNumber: "99-901-i01",
+        Reference: "by hand",
+        Status: "DRAFT",
+      })
+
+      expect(await refused(await createNow())).toMatchObject({
+        reason: "number_taken",
+      })
+    })
+
+    it("when the project is blocked", async () => {
+      await db.update(project).set({ active: false })
+      const preview = await fresh()
+
+      const result = await createInvoice(
+        projectId,
+        UNTIL,
+        preview.fingerprint,
+        { source: "scheduled" }
+      )
+
+      expect(await refused(result)).toMatchObject({ reason: "blocked" })
+    })
+  })
+
+  it("frees the entries of an invoice Xero rejected", async () => {
+    const before = await fresh()
+    postBehaviour = "reject"
+
+    const result = await createNow()
+
+    expect(result).toMatchObject({ ok: false, reason: "rejected" })
+    expect(await runs()).toEqual([
+      expect.objectContaining({ status: "failed", xeroInvoiceNumber: null }),
+    ])
+    expect(await runRows()).toEqual([])
+    const after = await fresh()
+    expect(after.entries).toEqual(before.entries)
+    expect(after.invoiceNumber).toBe("99-901-I01")
+    expect(after.fingerprint).toBe(before.fingerprint)
+  })
+
+  it("leaves an interrupted invoice pending, and settles it as created when Xero has it", async () => {
+    postBehaviour = "network-after-create"
+    expect(await createNow()).toMatchObject({
+      ok: false,
+      reason: "interrupted",
+    })
+    const [pending] = await runs()
+    expect(pending.status).toBe("pending")
+    expect(await runRows()).toHaveLength(2)
+
+    postBehaviour = "ok"
+    await createNow()
+
+    const [settled] = await runs()
+    expect(settled).toMatchObject({
+      status: "created",
+      xeroInvoiceId: xeroInvoices[0].InvoiceID,
+    })
+    expect(await runs()).toHaveLength(1)
+    expect(posts()).toHaveLength(1)
+  })
+
+  it("settles an interrupted invoice as failed when Xero does not have it, and bills again", async () => {
+    const first = await fresh()
+    postBehaviour = "network"
+    await createNow()
+    const [pending] = await runs()
+    expect(pending.status).toBe("pending")
+
+    postBehaviour = "ok"
+    const result = await createInvoice(projectId, UNTIL, first.fingerprint, {
+      source: "scheduled",
+    })
+
+    expect(result).toMatchObject({ ok: true, invoiceNumber: "99-901-I01" })
+    const all = await runs()
+    expect(all.find((r) => r.id === pending.id)).toMatchObject({
+      status: "failed",
+      xeroInvoiceNumber: null,
+    })
+    expect(all.filter((r) => r.status !== "failed")).toHaveLength(1)
+    expect(await runRows()).toHaveLength(2)
+  })
+
+  it("keeps the invoice when tagging fails, and retagRun finishes without touching tagged entries", async () => {
+    const [first, second] = [...entryTags.keys()].sort()
+    entryTags.set(first, ["existing-tag"])
+    patchFailures = 1
+
+    const result = await createNow()
+
+    expect(result).toMatchObject({ ok: true, status: "created" })
+    const [run] = await runs()
+    expect(run.status).toBe("created")
+    const rows = await runRows()
+    expect(rows.find((r) => r.timeEntryId === first)?.tagStatus).toBe("failed")
+    expect(rows.find((r) => r.timeEntryId === second)?.tagStatus).toBe("tagged")
+    const patchesBefore = patches().length
+
+    const retagged = await retagRun(run.id)
+
+    expect(retagged).toMatchObject({ tagged: 1, failed: 0, runTagged: true })
+    expect((await runs())[0].status).toBe("tagged")
+    expect(
+      patches()
+        .slice(patchesBefore)
+        .map((p) => p.body)
+    ).toEqual([
+      {
+        ids: [first],
+        changes: { tags: ["existing-tag", "tag-99-901-I01"] },
+      },
+    ])
+    expect(entryTags.get(first)).toEqual(["existing-tag", "tag-99-901-I01"])
+  })
+
+  it("turns tagging off for an empty template", async () => {
+    await db.update(project).set({ invoiceTagTemplate: "" })
+
+    const result = await createNow()
+
+    expect(result).toMatchObject({ ok: true, status: "created" })
+    expect(patches()).toHaveLength(0)
+  })
+})
