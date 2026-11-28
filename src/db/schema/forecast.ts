@@ -107,7 +107,9 @@ export const project = pgTable("project", {
     .notNull()
     .default("single"),
   /** Tag written to each billed time entry; `{number}` is the invoice number. */
-  invoiceTagTemplate: text("invoice_tag_template").notNull().default("{number}"),
+  invoiceTagTemplate: text("invoice_tag_template")
+    .notNull()
+    .default("{number}"),
 })
 
 /**

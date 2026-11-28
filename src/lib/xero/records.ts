@@ -63,13 +63,11 @@ export const itemSchema = z.looseObject({
   Code: z.string(),
   Name: str,
   IsSold: z.boolean().nullish(),
-  SalesDetails: z
-    .looseObject({ UnitPrice: num, TaxType: str })
-    .nullish(),
+  SalesDetails: z.looseObject({ UnitPrice: num, TaxType: str }).nullish(),
   UpdatedDateUTC: str,
 })
 
-export const contactSchema =z.looseObject({
+export const contactSchema = z.looseObject({
   ContactID: z.string(),
   Name: z.string(),
   IsCustomer: z.boolean().nullish(),
