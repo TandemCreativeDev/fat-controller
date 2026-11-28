@@ -106,6 +106,17 @@ export const xeroAccount = pgTable("xero_account", {
   raw: jsonb("raw").notNull(),
 })
 
+export const xeroItem = pgTable("xero_item", {
+  itemId: uuid("item_id").primaryKey(),
+  code: text("code").notNull().unique(),
+  name: text("name"),
+  isSold: boolean("is_sold").notNull().default(false),
+  salesUnitPrice: numeric("sales_unit_price", { precision: 18, scale: 4 }),
+  salesTaxType: text("sales_tax_type"),
+  updatedAt: tstz("updated_at"),
+  raw: jsonb("raw").notNull(),
+})
+
 export const xeroContact = pgTable("xero_contact", {
   contactId: uuid("contact_id").primaryKey(),
   name: text("name").notNull(),
