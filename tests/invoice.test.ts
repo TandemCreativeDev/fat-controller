@@ -19,6 +19,7 @@ import {
   user,
   xeroConnection,
   xeroInvoice,
+  xeroInvoiceLine,
   xeroItem,
 } from "@/db/schema"
 import { env } from "@/env"
@@ -217,6 +218,7 @@ async function addRun(o: {
   return runId
 }
 
+/** An authorised invoice billing far more days than were tracked, so the reconcile flags it. */
 async function addXeroInvoice(
   number: string,
   date: string,
@@ -229,6 +231,12 @@ async function addXeroInvoice(
     date,
     status: "AUTHORISED",
     raw: {},
+  })
+  await db.insert(xeroInvoiceLine).values({
+    lineItemId: randomUUID(),
+    invoiceId,
+    itemCode: "DAY",
+    quantity: "50",
   })
 }
 
@@ -348,6 +356,9 @@ describe("previewInvoice: the window", () => {
       [included, notBillable].sort()
     )
     expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
+    expect(preview.warnings).toEqual([
+      expect.objectContaining({ kind: "flagged_invoices", count: 1 }),
+    ])
     expect(preview.entries.map((e) => e.id)).not.toContain(lateOne)
     expect(preview.entries.map((e) => e.id)).not.toContain(lateTwo)
     expect(preview.invoiceNumber).toBe("99-901-I03")
@@ -390,6 +401,31 @@ describe("previewInvoice: the window", () => {
 
     expect(preview.entries.map((e) => e.id)).toEqual([late])
     expect(preview.entries.map((e) => e.id)).not.toContain(beforeStart)
+  })
+
+  it("starts after a reconciled invoice, and warns how many invoices are flagged", async () => {
+    const before = await addEntry({ start: "2026-03-05T09:00:00Z" })
+    const after = await addEntry({ start: "2026-03-21T09:00:00Z" })
+    const reconciled = await addRun({
+      cutoffAt: "2026-03-20T12:00:00Z",
+      number: "99-901-I02",
+      entryIds: [before],
+    })
+    await db
+      .update(invoiceRun)
+      .set({ source: "reconciled" })
+      .where(eq(invoiceRun.id, reconciled))
+    await addXeroInvoice("99-901-I01", "2026-03-10")
+    await addXeroInvoice("99-901-I03", "2026-03-12")
+
+    const preview = await fresh()
+
+    expect(preview.window.from).toBe("2026-03-20T12:00:00.000Z")
+    expect(preview.entries.map((e) => e.id)).toEqual([after])
+    expect(preview.warnings).toEqual([
+      expect.objectContaining({ kind: "flagged_invoices", count: 2 }),
+    ])
+    expect(preview.invoiceNumber).toBe("99-901-I04")
   })
 
   it("starts after the last run when that is later than the last invoice", async () => {
