@@ -2,7 +2,7 @@
 
 # fat-controller
 
-Tandem's internal finance dashboard: reads Tandem's Xero organisation (read-only), caches it in Postgres, and shows the two directors P&L, cash, tax set-asides and take-home. Spec: `docs/SPEC.md` (source of truth, including Decisions). Plan and status: `docs/PLAN.md` (start at **Where we are**).
+Tandem's internal finance dashboard: reads Tandem's Xero organisation, caches it in Postgres, and shows the two directors P&L, cash, tax set-asides and take-home. The MCP analyst's plan and status are in `PLAN.md` at the root.
 
 ## Stack
 
@@ -21,14 +21,16 @@ pnpm gates          # typecheck, lint, test, build → PASS or FAIL: <step> (nee
 
 ## Layers
 
-`src/db/schema` (tables) → `src/lib/*.ts` pure logic and Zod (unit-tested) → `src/lib/*-store.ts` server-only queries → Server Components and server actions in `src/app/(app)`. Dashboards read SQL views only (M2+).
+`src/db/schema` (tables; the invoice ledger is `src/db/schema/invoicing.ts`) → `src/lib/*.ts` pure logic and Zod (unit-tested) → `src/lib/*-store.ts` server-only queries → Server Components and server actions in `src/app/(app)`. Dashboards read SQL views only (M2+).
 
 ## Hard rules
 
 - The repo is **public**: no secrets, no Tandem financial data, client names or personal data in code, fixtures, seed or commit messages.
 - Never point local work or tests at Neon. Never print or commit `.env*` contents (except `.env.example`).
 - Every page and server action calls `requireDirector()`; the proxy is only optimistic.
-- Xero access is read-only and never happens on page load: only the sync route calls Xero.
+- The app reads everything in Xero and writes one thing: `POST /Invoices` to create an `ACCREC` invoice that is always a draft, from `src/lib/xero/invoices.ts` only. It never sends a `Status`, and never edits or deletes anything in Xero.
+- Xero is never called on page load: only the sync route and the invoice create path call it.
+- The app writes tags to Solidtime time entries and nothing else there.
 - Never edit a pushed migration; keep migrations backward-compatible with the deploy still serving.
 - Read env through `src/env.ts`; build auth URLs from `baseUrl`, never `env.BETTER_AUTH_URL`.
 - Money is `numeric(14,2)` GBP; never do money arithmetic in floats in components.
