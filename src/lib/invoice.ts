@@ -293,3 +293,24 @@ export function renderTagName(
     )
   return name
 }
+
+/**
+ * What Solidtime would bill for the entries, summed over the Solidtime projects
+ * (seconds and hourly rate in pence). Null when any project has no rate.
+ */
+export function solidtimeTotalOf(
+  projects: { seconds: number; hourlyRatePence: number | null }[]
+): string | null {
+  if (projects.length === 0 || projects.some((p) => p.hourlyRatePence === null))
+    return null
+  return sum(
+    projects.map(
+      (p) =>
+        new D(solidtimeTotal(p.seconds, new D(p.hourlyRatePence!).div(100)))
+    )
+  ).toFixed(2)
+}
+
+/** Hours to two decimal places. */
+export const hoursOf = (seconds: number) =>
+  new D(seconds).div(SECONDS_PER_HOUR).toFixed(2)
