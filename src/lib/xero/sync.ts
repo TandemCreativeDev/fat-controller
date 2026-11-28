@@ -7,6 +7,7 @@ import {
   eq,
   getColumns,
   inArray,
+  notInArray,
   sql,
   type InferInsertModel,
   type SQL,
@@ -144,10 +145,19 @@ export const RESOURCES = [
     path: "Items",
     key: "Items",
     paged: false,
-    incremental: true,
+    incremental: false,
     schema: rec.itemSchema,
-    save: (tx, rs) =>
-      upsert(tx, xeroItem, xeroItem.itemId, rs.map(rec.mapItem)),
+    // Xero returns every item, so drop the ones it deleted: their codes can be reused.
+    save: async (tx, rs) => {
+      const items = rs.map(rec.mapItem)
+      await tx.delete(xeroItem).where(
+        notInArray(
+          xeroItem.itemId,
+          items.map((i) => i.itemId)
+        )
+      )
+      await upsert(tx, xeroItem, xeroItem.itemId, items)
+    },
   }),
   resource({
     name: "contacts",
