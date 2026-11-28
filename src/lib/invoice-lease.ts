@@ -10,12 +10,12 @@ import { syncLock } from "@/db/schema"
 const LEASE_MINUTES = 5
 
 /**
- * Run `fn` holding the `invoice` lease, so creating and tagging never overlap.
- * Returns `{ held: false }` without running it when another holder has the lease.
+ * Run `fn` holding the `invoice` lease, so only one create, reconcile or retag
+ * writes the ledger at a time. Null, without running it, when another holds it.
  */
 export async function withInvoiceLease<T>(
   fn: () => Promise<T>
-): Promise<{ held: true; value: T } | { held: false }> {
+): Promise<{ value: T } | null> {
   const token = randomUUID()
   const [held] = await db
     .insert(syncLock)
@@ -33,9 +33,9 @@ export async function withInvoiceLease<T>(
       setWhere: sql`${syncLock.lockedUntil} < now()`,
     })
     .returning({ id: syncLock.id })
-  if (!held) return { held: false }
+  if (!held) return null
   try {
-    return { held: true, value: await fn() }
+    return { value: await fn() }
   } finally {
     await db
       .update(syncLock)
