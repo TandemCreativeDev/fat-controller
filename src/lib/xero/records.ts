@@ -8,6 +8,7 @@ import type {
   xeroCreditNote,
   xeroInvoice,
   xeroInvoiceLine,
+  xeroItem,
   xeroManualJournal,
   xeroOrganisation,
   xeroPayment,
@@ -57,7 +58,18 @@ export const accountSchema = z.looseObject({
   UpdatedDateUTC: str,
 })
 
-export const contactSchema = z.looseObject({
+export const itemSchema = z.looseObject({
+  ItemID: z.string(),
+  Code: z.string(),
+  Name: str,
+  IsSold: z.boolean().nullish(),
+  SalesDetails: z
+    .looseObject({ UnitPrice: num, TaxType: str })
+    .nullish(),
+  UpdatedDateUTC: str,
+})
+
+export const contactSchema =z.looseObject({
   ContactID: z.string(),
   Name: z.string(),
   IsCustomer: z.boolean().nullish(),
@@ -202,6 +214,19 @@ export function mapAccount(
     status: a.Status ?? null,
     updatedAt: stamp(a.UpdatedDateUTC),
     raw: a,
+  }
+}
+
+export function mapItem(i: z.infer<typeof itemSchema>): Row<typeof xeroItem> {
+  return {
+    itemId: i.ItemID,
+    code: i.Code,
+    name: i.Name ?? null,
+    isSold: i.IsSold ?? false,
+    salesUnitPrice: decimal(i.SalesDetails?.UnitPrice),
+    salesTaxType: i.SalesDetails?.TaxType ?? null,
+    updatedAt: stamp(i.UpdatedDateUTC),
+    raw: i,
   }
 }
 

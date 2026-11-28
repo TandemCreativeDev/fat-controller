@@ -28,6 +28,7 @@ import {
   xeroCreditNote,
   xeroInvoice,
   xeroInvoiceLine,
+  xeroItem,
   xeroManualJournal,
   xeroOrganisation,
   xeroPayment,
@@ -137,6 +138,16 @@ export const RESOURCES = [
           setWhere: sql`${accountGroup.source} = 'auto'`,
         })
     },
+  }),
+  resource({
+    name: "items",
+    path: "Items",
+    key: "Items",
+    paged: false,
+    incremental: true,
+    schema: rec.itemSchema,
+    save: (tx, rs) =>
+      upsert(tx, xeroItem, xeroItem.itemId, rs.map(rec.mapItem)),
   }),
   resource({
     name: "contacts",

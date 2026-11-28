@@ -31,7 +31,7 @@ export const DICTIONARY = `# Fat Controller data dictionary
 - xero_*: raw Xero cache, synced daily (and on demand). Every row keeps raw jsonb beside typed columns.
   - xero_invoice (type ACCREC = sales, ACCPAY = bills), xero_invoice_line, xero_payment, xero_credit_note
   - xero_bank_transaction (type RECEIVE/SPEND, plus transfers), xero_bank_transfer (between own accounts)
-  - xero_account (chart of accounts and bank accounts), xero_contact (clients, suppliers, people)
+  - xero_account (chart of accounts and bank accounts), xero_contact (clients, suppliers, people), xero_item (Xero's inventory items, with the sales unit price)
   - xero_manual_journal, xero_pnl_line / xero_report_snapshot (Xero's own report snapshots, for reconciliation)
 - v_ledger_line: the P&L ledger built from Xero documents (source, date, account, contact, credit). The basis of every P&L figure.
 - v_pnl_monthly: sales, people_costs, other_costs, profit, margin and ct_set_aside per month.
@@ -40,7 +40,8 @@ export const DICTIONARY = `# Fat Controller data dictionary
 - v_current_fy: the current financial year's start and end.
 - v_sales_document, v_forecast_sales_invoice: sales invoices and credit notes, as the forecast sees them.
 - bank_balance: daily balances per bank account (source xero, or manual when a director typed one in).
-- person, pay_rate, project, project_solidtime, solidtime_*: who works on what, at what rate, and their tracked time.
+- person, pay_rate, project, project_solidtime, solidtime_*: who works on what, at what rate, and their tracked time. project also holds invoice settings: xero_item_code (the Xero item billed), invoice_line_split (single line, or one per member) and invoice_tag_template (the tag put on billed time entries).
+- invoice_run: one attempt to turn a project's billable time into a draft Xero invoice (window, status pending/created/failed/tagged, source scheduled/manual, the Xero invoice id and number, totals). invoice_run_entry: the time entries a run billed, so none is billed twice; a failed run keeps none.
 - contractor_bill: contractor bills (entered or matched to bank payments). contractor_payment_exclusion: contractor payments a director unmatched from a bill, so automatic matching skips them.
 - bank_holiday: England and Wales bank holidays, for working days and payout day.
 - forecast_override, invoice_expectation, custom_invoice, hold_back, reserve_repayment, cash_adjustment, running_cost_fixed, running_cost_one_off: directors' adjustments to the forecast.
