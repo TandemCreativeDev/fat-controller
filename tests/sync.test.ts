@@ -314,6 +314,7 @@ describe("runSync", () => {
         ...inv,
         InvoiceNumber: number,
         Status: status,
+        SentToContact: true,
         LineItems: [{ ...inv.LineItems[0], ItemCode: "DAY" }],
       }
     }
@@ -321,7 +322,12 @@ describe("runSync", () => {
     const unsent = withItem(2, "99-901-I02")
     const other = withItem(3, "88-801-I01")
     const draft = withItem(4, "99-901-I03", "DRAFT")
-    invoicePages = { 1: [sentTwice, unsent, other, draft] }
+    // Xero leaves SentToContact out of an invoice it never sent.
+    const neverSent = {
+      ...withItem(5, "99-901-I04", "PAID"),
+      SentToContact: undefined,
+    }
+    invoicePages = { 1: [sentTwice, unsent, other, draft, neverSent] }
     histories = {
       [sentTwice.InvoiceID]: [
         { Changes: "Invoice Sent", DateUTC: ms("2026-02-03T09:00:00Z") },
@@ -342,13 +348,14 @@ describe("runSync", () => {
     expect(sentAt(unsent.InvoiceID)).toBeNull()
     expect(
       (await db.select().from(xeroInvoiceLine)).map((l) => l.itemCode)
-    ).toEqual(["DAY", "DAY", "DAY", "DAY"])
+    ).toEqual(["DAY", "DAY", "DAY", "DAY", "DAY"])
     const asked = (id: string) =>
       calls.filter((c) => c.path === `Invoices/${id}/History`).length
     expect(asked(sentTwice.InvoiceID)).toBe(1)
     expect(asked(unsent.InvoiceID)).toBe(1)
     expect(asked(other.InvoiceID)).toBe(0)
     expect(asked(draft.InvoiceID)).toBe(0)
+    expect(asked(neverSent.InvoiceID)).toBe(0)
 
     mockXero()
     invoicePages = {
@@ -364,6 +371,7 @@ describe("runSync", () => {
 
     expect(asked(sentTwice.InvoiceID)).toBe(0)
     expect(asked(unsent.InvoiceID)).toBe(1)
+    expect(asked(neverSent.InvoiceID)).toBe(0)
     const [after] = await db
       .select()
       .from(xeroInvoice)
