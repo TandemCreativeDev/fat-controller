@@ -10,7 +10,7 @@ import { invoiceRun } from "@/db/schema"
 import { createInvoice } from "@/lib/invoice-store"
 import { saveReconcileDecision } from "@/lib/reconcile-store"
 import { requireDirector } from "@/lib/session"
-import { retagRun, untagReleasedRun } from "@/lib/solidtime/tags"
+import { retagRun, TAG_GONE, untagReleasedRun } from "@/lib/solidtime/tags"
 import { firstError } from "@/lib/form"
 
 const refresh = () => revalidatePath("/invoices")
@@ -67,6 +67,7 @@ export async function retryTags(
     if (run?.status === "released") {
       const untag = await untagReleasedRun(parsed.data)
       refresh()
+      if (untag.tagGone) return { ok: true, message: TAG_GONE }
       return {
         ok: untag.failed === 0,
         message:
