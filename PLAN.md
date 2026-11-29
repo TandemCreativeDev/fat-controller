@@ -187,6 +187,7 @@ The aim is a fully fledged analyst. Every tool is read-only. Each one has a clea
 | `get_forecast` | `getForecastPage`, run once | Takes a `sections` argument: `months` (money in and out, take-home each, hold-backs, buffer, shortfalls), `timeline` (day by day, for a date range), `expected_money`, `bills`, `running_costs`, `accuracy`, `reserve_loan` (borrowed, each withdrawal, planned repayments), `warnings`. Defaults to `months` and `warnings`. That's one tool and one computation per question, rather than six tools that each recompute the forecast. |
 | `get_corporation_tax` | `getCorporationTaxPage` | Each year's CT estimate with the working, and the reserve, estimate and rule compared |
 | `get_set_asides` | `getSetAsidesPage` | Set-asides per paid invoice |
+| `get_invoicing` | `getInvoicing` (`previewInvoice`, the runs, `reconcileReport`) | Each active client project's next invoice date and preview, past invoice runs, and past Xero invoices with how they reconciled. Read-only: it cannot create an invoice |
 | `get_settings` | `getSettings` | Only the keys allowed in `access.ts`, such as the set-aside rate, buffer, financial year and bank account roles. Never token expiry or any future secret. |
 | `sync_status` | `sync_run`, `sync_cursor` | When each resource last synced and any errors, so Claude can say how fresh its numbers are |
 

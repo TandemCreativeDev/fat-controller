@@ -37,6 +37,7 @@ export const TOOLS = [
   "get_forecast_pack",
   "enter_bill",
   "add_bill",
+  "get_invoicing",
 ] as const
 export type ToolName = (typeof TOOLS)[number]
 
@@ -66,6 +67,7 @@ export const PAGES: Record<string, readonly ToolName[] | Hidden> = {
     "enter_bill",
     "add_bill",
   ],
+  "/invoices": ["get_invoicing", "run_query"],
   "/pnl": ["get_pnl", "get_analysis_pack"],
   "/clients": ["get_clients", "get_aged_debtors"],
   "/staff": ["get_staff_pay", "get_take_home"],

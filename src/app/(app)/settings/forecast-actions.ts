@@ -1,5 +1,6 @@
 "use server"
 
+import Decimal from "decimal.js"
 import { and, eq, isNull } from "drizzle-orm"
 import { revalidatePath } from "next/cache"
 import { z } from "zod"
@@ -14,6 +15,7 @@ import {
   projectSolidtime,
   solidtimeMember,
   xeroAccount,
+  xeroItem,
 } from "@/db/schema"
 import {
   dateList,
@@ -25,6 +27,7 @@ import {
   optionalText,
   optionalUuid,
 } from "@/lib/form"
+import { TagTemplateError, renderTagName } from "@/lib/invoice"
 import { applyContractorMatching } from "@/lib/forecast-sync"
 import { saveSetting } from "@/lib/settings-store"
 import { requireDirector } from "@/lib/session"
@@ -150,6 +153,9 @@ const projectForm = z
     skippedInvoiceDates: dateList,
     paymentTermsDays: z.coerce.number().int().min(0).default(30),
     maxDaysPerInvoice: optionalDays,
+    xeroItemCode: optionalText,
+    invoiceLineSplit: z.enum(["single", "member"]),
+    invoiceTagTemplate: z.string().trim(),
     active: z.preprocess((v) => v === "on", z.boolean()),
   })
   .refine((p) => p.kind === "internal" || p.code, {
@@ -162,6 +168,43 @@ const projectForm = z
       (p.chargeRateGbp && p.invoiceAnchorDate),
     { message: "An active client project needs a charge rate and anchor date" }
   )
+  .superRefine((p, ctx) => {
+    try {
+      renderTagName(p.invoiceTagTemplate, {
+        start: "2026-01-01",
+        end: "2026-01-02",
+        number: "00-000-I01",
+      })
+    } catch (err) {
+      if (!(err instanceof TagTemplateError)) throw err
+      ctx.addIssue({
+        code: "custom",
+        path: ["invoiceTagTemplate"],
+        message: err.message,
+      })
+    }
+  })
+
+/** A message when the item is unknown or priced differently from the day rate. */
+async function itemPriceMismatch(
+  code: string | null,
+  chargeRateGbp: string | null
+): Promise<string | null> {
+  if (!code) return null
+  const [item] = await db.select().from(xeroItem).where(eq(xeroItem.code, code))
+  if (!item) return `Item ${code} is not in the synced Xero items.`
+  if (!chargeRateGbp) return null
+  if (
+    item.salesUnitPrice !== null &&
+    new Decimal(item.salesUnitPrice).eq(chargeRateGbp)
+  )
+    return null
+  const price =
+    item.salesUnitPrice === null
+      ? "has no sales price"
+      : `is priced at £${new Decimal(item.salesUnitPrice).toFixed(2)}`
+  return `Item ${code} ${price} but the charge rate is £${new Decimal(chargeRateGbp).toFixed(2)}. Pick an item with the same price, or change the rate.`
+}
 
 export async function saveProject(
   _prev: FormState,
@@ -179,7 +222,10 @@ export async function saveProject(
     code: v.kind === "internal" ? null : v.code,
     chargeRateGbp: v.kind === "internal" ? null : v.chargeRateGbp,
     maxDaysPerInvoice: v.kind === "internal" ? null : v.maxDaysPerInvoice,
+    xeroItemCode: v.kind === "internal" ? null : v.xeroItemCode,
   }
+  const mismatch = await itemPriceMismatch(row.xeroItemCode, row.chargeRateGbp)
+  if (mismatch) return { ok: false, message: mismatch }
   try {
     await db.transaction(async (tx) => {
       const projectId = id
