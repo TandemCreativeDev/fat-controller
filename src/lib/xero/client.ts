@@ -1,5 +1,7 @@
 import "server-only"
 
+import { z } from "zod"
+
 import { XERO_API_URL } from "./config"
 import { toIfModifiedSince } from "./dates"
 import { getAccessToken } from "./tokens"
@@ -89,6 +91,37 @@ export async function xeroGet(
   }
 }
 
+const xeroErrorSchema = z.looseObject({
+  Message: z.string().nullish(),
+  Elements: z
+    .array(
+      z.looseObject({
+        ValidationErrors: z
+          .array(z.looseObject({ Message: z.string() }))
+          .nullish(),
+      })
+    )
+    .nullish(),
+})
+
+/** Xero's validation messages, which its error body buries under each element. */
+function errorDetail(text: string): string {
+  let json: unknown
+  try {
+    json = JSON.parse(text)
+  } catch {
+    return text.slice(0, 500)
+  }
+  const body = xeroErrorSchema.safeParse(json).data
+  const messages = new Set(
+    body?.Elements?.flatMap((e) => e.ValidationErrors ?? []).map(
+      (v) => v.Message
+    )
+  )
+  if (messages.size) return [...messages].join(" ")
+  return body?.Message ?? text.slice(0, 500)
+}
+
 /**
  * POST one Accounting API resource. Only `invoices.ts` calls this: the app's one
  * write. A non-2xx answer throws `XeroApiError` with its status; a network
@@ -115,7 +148,7 @@ export async function xeroPost(
   })
   if (!res.ok)
     throw new XeroApiError(
-      `Xero POST ${path} failed: ${res.status} ${(await res.text()).slice(0, 500)}`,
+      `Xero POST ${path} failed: ${res.status} ${errorDetail(await res.text())}`,
       res.status
     )
   return res.json()
