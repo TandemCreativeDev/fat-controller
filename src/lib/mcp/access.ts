@@ -37,6 +37,7 @@ export const ALLOWED = [
   "hold_back",
   "invoice_expectation",
   "invoice_run",
+  "invoice_run_deferred_entry",
   "invoice_run_entry",
   "pay_rate",
   "person",
