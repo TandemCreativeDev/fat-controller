@@ -282,6 +282,8 @@ export type StepResult = {
   error?: string
   /** It failed, but the run still counts as successful. */
   soft?: boolean
+  /** Why the step did nothing although nothing failed, e.g. another run held the invoice lease. */
+  skipped?: string
 }
 
 async function syncResource(

@@ -17,6 +17,7 @@ import {
 import { settlePendingRuns, withInvoiceLease } from "@/lib/invoice-ledger"
 import { numberPrefix } from "@/lib/invoice"
 import {
+  billsTime,
   decisionSchema,
   reconcileDecided,
   type Decision,
@@ -33,6 +34,8 @@ export type ReconcileRow = ReconcileResult & {
   invoiceDate: string
   /** Whether the ledger holds a run for the invoice, made by the app or by a reconcile. */
   recorded: boolean
+  /** The number of the run that already holds the entries this invoice matched, which is why it is not recorded. */
+  heldBy: string | null
 }
 
 export type ProjectReconcile = {
@@ -61,8 +64,11 @@ type Loaded = {
     id: string
     invoiceId: string | null
     number: string | null
+    cutoffAt: Date
     createdAt: Date
   }[]
+  /** Time entries each matched or resolved, unrecorded invoice wants, held by another run: the number of that run. */
+  heldBy: Map<string, string>
   recordedIds: Set<string>
   recordedNumbers: Set<string>
 }
@@ -213,6 +219,32 @@ async function loadProject(
     },
     shared.decisions
   )
+  const unrecorded = results.filter(
+    (r) =>
+      (r.outcome === "matched" || r.outcome === "resolved") &&
+      r.entryIds.length > 0 &&
+      !runs.some((run) => run.invoiceId === r.invoiceId)
+  )
+  const held = unrecorded.length
+    ? await db
+        .select({
+          entryId: invoiceRunEntry.timeEntryId,
+          number: invoiceRun.xeroInvoiceNumber,
+        })
+        .from(invoiceRunEntry)
+        .innerJoin(invoiceRun, eq(invoiceRun.id, invoiceRunEntry.runId))
+        .where(
+          inArray(
+            invoiceRunEntry.timeEntryId,
+            unrecorded.flatMap((r) => r.entryIds)
+          )
+        )
+    : []
+  const heldBy = new Map<string, string>()
+  for (const r of unrecorded) {
+    const other = held.find((h) => r.entryIds.includes(h.entryId))
+    if (other) heldBy.set(r.invoiceId, other.number ?? "another run")
+  }
   return {
     projectId: proj.id,
     code: proj.code,
@@ -240,8 +272,10 @@ async function loadProject(
         id: r.id,
         invoiceId: r.invoiceId,
         number: r.number,
+        cutoffAt: r.cutoffAt,
         createdAt: r.createdAt,
       })),
+    heldBy,
     recordedIds: new Set(
       runs.map((r) => r.invoiceId).filter((id): id is string => !!id)
     ),
@@ -321,15 +355,42 @@ export async function reconcileReport(
       status: l.facts.get(r.invoiceId)?.status ?? "AUTHORISED",
       invoiceDate: l.facts.get(r.invoiceId)?.date ?? "",
       recorded: l.recordedIds.has(r.invoiceId),
+      heldBy: l.heldBy.get(r.invoiceId) ?? null,
     })),
   }))
 }
 
-/** Runs a decision has made out of date: those of its invoice and every later one, recorded before it. */
+/**
+ * The cutoff from which the recorded runs no longer match Xero: the earliest
+ * of a run whose invoice no longer bills time (voided or deleted) or whose
+ * sent time has changed, and the time it is now. Null when every run still
+ * matches.
+ */
+function driftFrom(l: Loaded): number | null {
+  const sentAt = new Map(l.results.map((r) => [r.invoiceId, r.sentAt]))
+  const drifted = l.reconciledRuns.flatMap((run) => {
+    const status = l.facts.get(run.invoiceId ?? "")?.status
+    const sent = sentAt.get(run.invoiceId ?? "")
+    if (status === undefined || !sent) return []
+    if (billsTime(status) && sent.getTime() === run.cutoffAt.getTime())
+      return []
+    return [Math.min(run.cutoffAt.getTime(), sent.getTime())]
+  })
+  return drifted.length ? Math.min(...drifted) : null
+}
+
+/**
+ * Runs that are out of date. A decision made after a run was recorded makes
+ * stale those of its invoice and every later one. An invoice voided or deleted
+ * since, or sent at another time, does the same from its cutoff on, since the
+ * windows that follow start where it ends.
+ */
 function staleRunIds(l: Loaded): string[] {
   const order = new Map(l.results.map((r, i) => [r.invoiceId, i]))
+  const drift = driftFrom(l)
   return l.reconciledRuns
     .filter((run) => {
+      if (drift !== null && run.cutoffAt.getTime() >= drift) return true
       const at = order.get(run.invoiceId ?? "")
       return (
         at !== undefined &&

@@ -7,8 +7,10 @@ import { db } from "@/db"
 import {
   invoiceRun,
   invoiceRunEntry,
+  invoiceRunReleasedEntry,
   project,
   projectSolidtime,
+  solidtimeTimeEntry,
 } from "@/db/schema"
 import { env } from "@/env"
 import { londonDate } from "@/lib/forecast"
@@ -289,4 +291,125 @@ export async function retagRun(runId: string): Promise<RetagResult> {
     result.runTagged = true
   }
   return result
+}
+
+/** The Solidtime projects to look in for the entries: the project's own, and wherever each entry sits now. */
+async function untagProjectIds(projectId: string, entryIds: string[]) {
+  const [mapped, current] = await Promise.all([
+    db
+      .select({ id: projectSolidtime.solidtimeProjectId })
+      .from(projectSolidtime)
+      .where(eq(projectSolidtime.projectId, projectId)),
+    db
+      .select({ id: solidtimeTimeEntry.projectId })
+      .from(solidtimeTimeEntry)
+      .where(inArray(solidtimeTimeEntry.id, entryIds)),
+  ])
+  return [
+    ...new Set(
+      [...mapped.map((m) => m.id), ...current.map((c) => c.id)].filter(
+        (id): id is string => !!id
+      )
+    ),
+  ]
+}
+
+/** Take the run's tag off each entry that carries it, leaving every other tag as it is. Never creates a tag. */
+async function untagOutcomes(
+  run: TaggableRun,
+  pending: string[]
+): Promise<Outcome[]> {
+  try {
+    if (!solidtimeConfigured()) throw new Error("Solidtime is not configured")
+    const tagName = renderTagName(run.template, {
+      start: londonDate(new Date(run.windowFrom.getTime() + 1)),
+      end: londonDate(run.windowTo),
+      number: run.number ?? "",
+    })
+    const tagIds = (await listTags())
+      .filter((t) => t.name === tagName)
+      .map((t) => t.id)
+    if (tagIds.length === 0)
+      return pending.map((id) => ({ timeEntryId: id, error: null }))
+    const current = await currentTags(
+      await untagProjectIds(run.projectId, pending),
+      run.windowFrom,
+      run.windowTo
+    )
+    const outcomes: Outcome[] = []
+    const groups = new Map<string, { ids: string[]; tags: string[] }>()
+    for (const id of pending) {
+      const tags = current.get(id)
+      // Gone from Solidtime, or already clear: there is nothing left to untag.
+      if (!tags || !tags.some((t) => tagIds.includes(t))) {
+        outcomes.push({ timeEntryId: id, error: null })
+        continue
+      }
+      const kept = tags.filter((t) => !tagIds.includes(t))
+      const key = [...kept].sort().join("\0")
+      const group = groups.get(key) ?? { ids: [], tags: kept }
+      group.ids.push(id)
+      groups.set(key, group)
+    }
+    for (const { ids, tags } of groups.values())
+      outcomes.push(...(await patchGroup(ids, tags)))
+    return outcomes
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return pending.map((id) => ({ timeEntryId: id, error: message }))
+  }
+}
+
+export type UntagResult = { removed: number; failed: number }
+
+/**
+ * Remove the tag a released run added from the entries that still carry it.
+ * Failures are recorded against the entries, never thrown, and a retry takes
+ * only those left.
+ */
+export async function untagReleasedRun(runId: string): Promise<UntagResult> {
+  const [run] = await db
+    .select({
+      status: invoiceRun.status,
+      projectId: invoiceRun.projectId,
+      number: invoiceRun.xeroInvoiceNumber,
+      windowFrom: invoiceRun.windowFrom,
+      windowTo: invoiceRun.windowTo,
+      template: project.invoiceTagTemplate,
+    })
+    .from(invoiceRun)
+    .innerJoin(project, eq(project.id, invoiceRun.projectId))
+    .where(eq(invoiceRun.id, runId))
+  if (!run) throw new Error(`No invoice run ${runId}`)
+  if (run.status !== "released")
+    throw new Error(`Run ${runId} is ${run.status}: it is not released`)
+
+  const rows = await db
+    .select({ id: invoiceRunReleasedEntry.timeEntryId })
+    .from(invoiceRunReleasedEntry)
+    .where(
+      and(
+        eq(invoiceRunReleasedEntry.runId, runId),
+        eq(invoiceRunReleasedEntry.untag, true)
+      )
+    )
+  const pending = rows.map((r) => r.id)
+  const outcomes = pending.length ? await untagOutcomes(run, pending) : []
+  const where = (ids: string[]) =>
+    and(
+      eq(invoiceRunReleasedEntry.runId, runId),
+      inArray(invoiceRunReleasedEntry.timeEntryId, ids)
+    )
+  const ok = outcomes.filter((o) => !o.error).map((o) => o.timeEntryId)
+  if (ok.length)
+    await db
+      .update(invoiceRunReleasedEntry)
+      .set({ untag: false, untagError: null })
+      .where(where(ok))
+  for (const o of outcomes.filter((o) => o.error))
+    await db
+      .update(invoiceRunReleasedEntry)
+      .set({ untagError: o.error })
+      .where(where([o.timeEntryId]))
+  return { removed: ok.length, failed: outcomes.length - ok.length }
 }

@@ -34,8 +34,11 @@ export type InvoicingRun = {
   invoiceNumber: string | null
   totalGbp: string
   source: "scheduled" | "manual" | "reconciled"
-  status: "pending" | "created" | "failed" | "tagged"
+  status: "pending" | "created" | "failed" | "tagged" | "released"
+  /** Why a released run was released: what Xero did to its invoice. */
+  releasedBecause: "deleted" | "voided" | null
   error: string | null
+  /** Entries still to tag, or for a released run, still carrying its tag. */
   untaggedEntries: number
   /** Timers running when the run was made, whose time it left for the next invoice. */
   runningTimers: { name: string; since: string }[]
@@ -54,6 +57,8 @@ export type PastInvoice = {
   trackedDays: string | null
   decision: DecisionKind | null
   recorded: boolean
+  /** The number of the run that already holds the entries this invoice matched, so it could not be recorded. */
+  heldBy: string | null
 }
 
 export type InvoicingPastInvoices = {
@@ -103,6 +108,7 @@ const toPastInvoice = (r: ReconcileRow): PastInvoice => ({
   trackedDays: r.figure?.tracked ?? null,
   decision: r.decision,
   recorded: r.recorded,
+  heldBy: r.heldBy,
 })
 
 /**
@@ -131,6 +137,10 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
         error: invoiceRun.error,
         tagTemplate: project.invoiceTagTemplate,
         untagged: sql<number>`(select count(*)::int from invoice_run_entry e where e.run_id = ${invoiceRun.id} and e.tag_status <> 'tagged')`,
+        stillTagged: sql<number>`(select count(*)::int from invoice_run_released_entry x where x.run_id = ${invoiceRun.id} and x.untag)`,
+        xeroStatus: sql<
+          string | null
+        >`(select upper(x.status) from xero_invoice x where x.invoice_id = ${invoiceRun.xeroInvoiceId})`,
       })
       .from(invoiceRun)
       .innerJoin(project, eq(project.id, invoiceRun.projectId))
@@ -175,23 +185,40 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
   return {
     today,
     projects: previews,
-    runs: runs.map(({ untagged, createdAt, tagTemplate, ...r }) => ({
-      ...r,
-      createdAt: createdAt.toISOString(),
-      // Only a created draft of a project that tags can be tagged; a reconciled run records an invoice made before the app.
-      untaggedEntries:
-        tagTemplate !== "" &&
-        r.source !== "reconciled" &&
-        (r.status === "created" || r.status === "tagged")
-          ? untagged
-          : 0,
-      runningTimers: timers
-        .filter((t) => t.runId === r.id)
-        .map((t) => ({
-          name: t.name ?? "Someone",
-          since: t.since.toISOString(),
-        })),
-    })),
+    runs: runs.map(
+      ({
+        untagged,
+        stillTagged,
+        xeroStatus,
+        createdAt,
+        tagTemplate,
+        ...r
+      }) => ({
+        ...r,
+        createdAt: createdAt.toISOString(),
+        releasedBecause:
+          r.status === "released"
+            ? xeroStatus === "VOIDED"
+              ? ("voided" as const)
+              : ("deleted" as const)
+            : null,
+        // Only a created draft of a project that tags can be tagged; a reconciled run records an invoice made before the app.
+        untaggedEntries:
+          r.status === "released"
+            ? stillTagged
+            : tagTemplate !== "" &&
+                r.source !== "reconciled" &&
+                (r.status === "created" || r.status === "tagged")
+              ? untagged
+              : 0,
+        runningTimers: timers
+          .filter((t) => t.runId === r.id)
+          .map((t) => ({
+            name: t.name ?? "Someone",
+            since: t.since.toISOString(),
+          })),
+      })
+    ),
     pastInvoices: report.map((p) => ({
       projectId: p.projectId,
       code: p.code,

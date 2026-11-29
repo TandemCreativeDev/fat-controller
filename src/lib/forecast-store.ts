@@ -16,6 +16,7 @@ import {
   invoiceRun,
   invoiceRunDeferredEntry,
   invoiceRunEntry,
+  invoiceRunReleasedEntry,
   reserveRepayment,
   reserveCorrection,
   invoiceExpectation,
@@ -300,6 +301,7 @@ export async function loadForecastInput(
     ledgerRuns,
     ledgerEntries,
     deferredEntries,
+    releasedEntries,
     overrides,
     cash,
     history,
@@ -361,8 +363,13 @@ export async function loadForecastInput(
       .select({
         runId: invoiceRunDeferredEntry.runId,
         timeEntryId: invoiceRunDeferredEntry.timeEntryId,
+        runStatus: invoiceRun.status,
       })
-      .from(invoiceRunDeferredEntry),
+      .from(invoiceRunDeferredEntry)
+      .innerJoin(invoiceRun, eq(invoiceRun.id, invoiceRunDeferredEntry.runId)),
+    db
+      .select({ timeEntryId: invoiceRunReleasedEntry.timeEntryId })
+      .from(invoiceRunReleasedEntry),
     db.select().from(forecastOverride),
     loadCashLines(settings, since),
     loadCashLines(settings, paymentsSince),
@@ -503,6 +510,12 @@ export async function loadForecastInput(
           ]
         : []
     ),
+    freedEntryIds: [
+      ...releasedEntries.map((e) => e.timeEntryId),
+      ...deferredEntries
+        .filter((d) => d.runStatus === "released")
+        .map((d) => d.timeEntryId),
+    ],
     overrides: overrides.map((o) => ({
       projectId: o.projectId,
       periodEnd: o.periodEnd,
