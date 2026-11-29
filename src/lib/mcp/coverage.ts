@@ -16,7 +16,7 @@ import type {
 } from "@/lib/forecast"
 import type { ForecastPageData } from "@/lib/forecast-store"
 import type { PaidInvoice, PaidYear } from "@/lib/forecast-views"
-import type { Warning } from "@/lib/invoice-store"
+import type { InvoicePreview, Warning } from "@/lib/invoice-store"
 import type {
   InvoicingPage,
   InvoicingPastInvoices,
@@ -188,7 +188,8 @@ type Ready = Extract<ForecastResult, { blocked: false }>
 
 /**
  * Every array or object a tool returns, one level down from its result (and
- * the paid invoices inside each set-aside year), with each field it carries.
+ * the paid invoices inside each set-aside year and each project's invoice
+ * preview), with each field it carries.
  * Typed against the app's types, so a new nested field fails the typecheck
  * until it's listed here; tests/mcp-parity.test.ts then checks real tool
  * output carries nothing that isn't. Results built inline in server.ts are
@@ -431,6 +432,35 @@ export const NESTED: readonly NestedShape[] = [
     preview: true,
     until: true,
   }),
+  shape<InvoicePreview & InvoicingProject["preview"]>(
+    "get_invoicing",
+    "projects.preview",
+    {
+      projectId: true,
+      projectName: true,
+      code: true,
+      contactId: true,
+      itemCode: true,
+      window: true,
+      invoiceDate: true,
+      dueDate: true,
+      invoiceNumber: true,
+      lines: true,
+      totalDays: true,
+      totalGbp: true,
+      solidtimeTotalGbp: true,
+      differenceGbp: true,
+      entries: {
+        hidden:
+          "The time entry ids the invoice would bill; get_invoicing gives entryCount instead.",
+      },
+      entryCount: true,
+      carriedOver: true,
+      warnings: true,
+      problems: true,
+      fingerprint: true,
+    }
+  ),
   shape<InvoicingRun[]>("get_invoicing", "runs", {
     id: true,
     createdAt: true,
