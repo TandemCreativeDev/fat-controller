@@ -13,7 +13,7 @@ const fontMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
-  title: "fat-controller",
+  title: "Fat Controller",
   description: "Tandem finance dashboard",
   robots: { index: false, follow: false },
 }
