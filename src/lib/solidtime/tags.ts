@@ -184,6 +184,42 @@ async function tagOutcomes(
   return outcomes
 }
 
+type TaggableRun = Pick<
+  typeof invoiceRun.$inferSelect,
+  "projectId" | "windowFrom" | "windowTo"
+> & {
+  number: (typeof invoiceRun.$inferSelect)["xeroInvoiceNumber"]
+  template: (typeof project.$inferSelect)["invoiceTagTemplate"]
+}
+
+/** Tag the entries, turning any failure into an error against each of them. */
+async function tagPending(
+  run: TaggableRun,
+  pending: string[]
+): Promise<Outcome[]> {
+  try {
+    if (!solidtimeConfigured()) throw new Error("Solidtime is not configured")
+    const tagName = renderTagName(run.template, {
+      start: londonDate(new Date(run.windowFrom.getTime() + 1)),
+      end: londonDate(run.windowTo),
+      number: run.number ?? "",
+    })
+    const maps = await db
+      .select({ id: projectSolidtime.solidtimeProjectId })
+      .from(projectSolidtime)
+      .where(eq(projectSolidtime.projectId, run.projectId))
+    return await tagOutcomes(
+      pending,
+      tagName,
+      maps.map((m) => m.id),
+      { from: run.windowFrom, to: run.windowTo }
+    )
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    return pending.map((id) => ({ timeEntryId: id, error: message }))
+  }
+}
+
 /**
  * Tag the entries of a created run that don't carry its tag yet, leaving each
  * entry's other tags as they are. Solidtime failures are recorded against the
@@ -222,31 +258,10 @@ export async function retagRun(runId: string): Promise<RetagResult> {
     runTagged: run.status === "tagged",
     disabled: run.template === "",
   }
-  if (result.disabled || rows.length === 0) return result
+  if (result.disabled) return result
 
   const pending = rows.map((r) => r.id)
-  let outcomes: Outcome[]
-  try {
-    if (!solidtimeConfigured()) throw new Error("Solidtime is not configured")
-    const tagName = renderTagName(run.template, {
-      start: londonDate(new Date(run.windowFrom.getTime() + 1)),
-      end: londonDate(run.windowTo),
-      number: run.number ?? "",
-    })
-    const maps = await db
-      .select({ id: projectSolidtime.solidtimeProjectId })
-      .from(projectSolidtime)
-      .where(eq(projectSolidtime.projectId, run.projectId))
-    outcomes = await tagOutcomes(
-      pending,
-      tagName,
-      maps.map((m) => m.id),
-      { from: run.windowFrom, to: run.windowTo }
-    )
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    outcomes = pending.map((id) => ({ timeEntryId: id, error: message }))
-  }
+  const outcomes = pending.length ? await tagPending(run, pending) : []
 
   const where = (ids: string[]) =>
     and(

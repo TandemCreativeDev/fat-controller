@@ -800,6 +800,22 @@ describe("createInvoice", () => {
     expect(entryTags.get(first)).toEqual(["existing-tag", "tag-99-901-I01"])
   })
 
+  it("marks a created run tagged when retagRun finds every entry already tagged", async () => {
+    await createNow()
+    const [run] = await runs()
+    await db
+      .update(invoiceRun)
+      .set({ status: "created" })
+      .where(eq(invoiceRun.id, run.id))
+    const patchesBefore = patches().length
+
+    const retagged = await retagRun(run.id)
+
+    expect(retagged).toMatchObject({ tagged: 0, failed: 0, runTagged: true })
+    expect((await runs())[0].status).toBe("tagged")
+    expect(patches()).toHaveLength(patchesBefore)
+  })
+
   it("turns tagging off for an empty template", async () => {
     await db.update(project).set({ invoiceTagTemplate: "" })
 
