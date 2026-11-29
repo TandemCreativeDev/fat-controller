@@ -39,6 +39,7 @@ export const ALLOWED = [
   "invoice_run",
   "invoice_run_deferred_entry",
   "invoice_run_entry",
+  "invoice_run_released_entry",
   "pay_rate",
   "person",
   "project",

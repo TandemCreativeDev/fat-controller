@@ -34,6 +34,7 @@ const STATUS = {
   created: "Draft created",
   tagged: "Draft created, tagged",
   failed: "Failed",
+  released: "Released",
 } as const
 
 const OUTCOME = {
@@ -195,7 +196,9 @@ function RunsTable({ runs }: { runs: InvoicingRun[] }) {
             </TableCell>
             <TableCell>{SOURCE[r.source]}</TableCell>
             <TableCell className="whitespace-normal">
-              {STATUS[r.status]}
+              {r.releasedBecause
+                ? `Released: ${r.releasedBecause} in Xero`
+                : STATUS[r.status]}
               {r.runningTimers.length > 0 && (
                 <p className="text-xs text-muted-foreground">
                   Left out a running timer:{" "}
@@ -298,10 +301,12 @@ function PastInvoices({ project }: { project: InvoicingPastInvoices }) {
                 <TableCell>
                   <Badge
                     variant={
-                      i.outcome === "flagged" ? "destructive" : "outline"
+                      i.outcome === "flagged" || i.heldBy
+                        ? "destructive"
+                        : "outline"
                     }
                   >
-                    {OUTCOME[i.outcome]}
+                    {i.heldBy ? "Not recorded" : OUTCOME[i.outcome]}
                   </Badge>
                 </TableCell>
                 <TableCell className="text-right font-mono tabular-nums">
@@ -311,7 +316,9 @@ function PastInvoices({ project }: { project: InvoicingPastInvoices }) {
                   {i.trackedDays ? formatDays(i.trackedDays) : "–"}
                 </TableCell>
                 <TableCell className="max-w-72 whitespace-normal">
-                  {i.reason}
+                  {i.heldBy
+                    ? `Matched, but its time is already on ${i.heldBy} in the ledger.`
+                    : i.reason}
                 </TableCell>
               </TableRow>
             ))}

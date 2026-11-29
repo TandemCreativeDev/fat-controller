@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm"
 import {
+  boolean,
   check,
   date,
   integer,
@@ -25,6 +26,7 @@ export const invoiceRunStatus = pgEnum("invoice_run_status", [
   "created",
   "failed",
   "tagged",
+  "released",
 ])
 export const invoiceRunSource = pgEnum("invoice_run_source", [
   "scheduled",
@@ -118,6 +120,25 @@ export const invoiceRunDeferredEntry = pgTable(
     timeEntryId: uuid("time_entry_id").notNull(),
     userId: uuid("user_id").notNull(),
     startedAt: tstz("started_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.runId, t.timeEntryId] })]
+)
+
+/**
+ * A time entry a run billed before Xero deleted or voided its invoice. The
+ * entry is free to be billed again, so the next invoice for the project takes
+ * it whatever its start. `untag` says the run's Solidtime tag is still on it.
+ */
+export const invoiceRunReleasedEntry = pgTable(
+  "invoice_run_released_entry",
+  {
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => invoiceRun.id, { onDelete: "cascade" }),
+    /** No foreign key, as in `invoice_run_entry`. */
+    timeEntryId: uuid("time_entry_id").notNull(),
+    untag: boolean("untag").notNull(),
+    untagError: text("untag_error"),
   },
   (t) => [primaryKey({ columns: [t.runId, t.timeEntryId] })]
 )
