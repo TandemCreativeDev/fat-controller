@@ -1,0 +1,259 @@
+import { eq } from "drizzle-orm"
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest"
+
+import { db, pool } from "@/db"
+import { invoiceRun, project } from "@/db/schema"
+import { env } from "@/env"
+import { addDays, londonDate } from "@/lib/forecast"
+import { resetThrottle } from "@/lib/xero/client"
+import {
+  addProject,
+  rejectInvoicesStartingWith,
+  resetStubs,
+  respond,
+  seedBase,
+  xeroPosts,
+} from "./invoice-stub"
+
+vi.hoisted(() => {
+  process.env.SOLIDTIME_API_URL = "https://solidtime.example.com"
+  process.env.SOLIDTIME_API_TOKEN = "test-token"
+  process.env.SOLIDTIME_ORGANIZATION_ID = "org-1"
+})
+
+const { GET } = await import("@/app/api/cron/invoices/route")
+
+const stubFetch = vi.fn(async (input: string | URL, init?: RequestInit) =>
+  respond(input, init)
+)
+
+type Result = {
+  date: string
+  projects: {
+    code: string
+    outcome: "created" | "skipped" | "failed"
+    reason?: string
+    invoiceNumber?: string
+  }[]
+}
+
+const call = (secret = env.CRON_SECRET) =>
+  GET(
+    new Request("http://localhost/api/cron/invoices", {
+      headers: secret ? { authorization: `Bearer ${secret}` } : {},
+    })
+  )
+async function run() {
+  const res = await call()
+  const body = (await res.json()) as Result
+  return { status: res.status, body }
+}
+const outcome = (r: Result, code: string) =>
+  r.projects.find((p) => p.code === code)
+
+const clock = async (iso: string) => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  vi.setSystemTime(new Date(iso))
+  await seedBase(new Date(iso))
+}
+
+/** Now, as the cron sees it; its entries are from the day before. */
+const NOW = () => new Date()
+const yesterdayAt = (hour: number, today: string) =>
+  new Date(`${addDays(today, -1)}T${String(hour).padStart(2, "0")}:00:00Z`)
+
+beforeEach(() => {
+  resetStubs()
+  resetThrottle()
+  stubFetch.mockClear()
+  vi.stubGlobal("fetch", stubFetch)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+afterAll(async () => {
+  vi.unstubAllGlobals()
+  await pool.end()
+})
+
+describe("GET /api/cron/invoices: access", () => {
+  it("refuses a request without the secret, or with a wrong one", async () => {
+    expect((await call("")).status).toBe(401)
+    expect((await call("wrong")).status).toBe(401)
+    expect(stubFetch).not.toHaveBeenCalled()
+  })
+})
+
+describe("GET /api/cron/invoices: who is invoiced", () => {
+  it("creates an invoice for the project due today only, and says why it skipped the others", async () => {
+    await clock(new Date().toISOString())
+    const today = londonDate(NOW())
+    const entryStart = yesterdayAt(9, today)
+    await addProject({ code: "99-101", name: "Due", anchor: today, entryStart })
+    await addProject({
+      code: "99-102",
+      name: "Tomorrow",
+      anchor: addDays(today, 1),
+      entryStart,
+    })
+    await addProject({
+      code: "99-103",
+      name: "Inactive",
+      anchor: today,
+      active: false,
+      entryStart,
+    })
+
+    const { status, body } = await run()
+
+    expect(status).toBe(200)
+    expect(xeroPosts()).toHaveLength(1)
+    expect(outcome(body, "99-101")).toMatchObject({
+      outcome: "created",
+      invoiceNumber: "99-101-I01",
+    })
+    expect(outcome(body, "99-102")).toMatchObject({
+      outcome: "skipped",
+      reason: expect.stringContaining("not one of its invoice dates"),
+    })
+    expect(outcome(body, "99-103")).toMatchObject({
+      outcome: "skipped",
+      reason: expect.stringContaining("not active"),
+    })
+    const [created] = await db.select().from(invoiceRun)
+    expect(created).toMatchObject({ source: "scheduled", createdBy: null })
+  })
+
+  it("does nothing the second time it is called on the same day", async () => {
+    await clock(new Date().toISOString())
+    const today = londonDate(NOW())
+    await addProject({
+      code: "99-101",
+      name: "Due",
+      anchor: today,
+      entryStart: yesterdayAt(9, today),
+    })
+
+    await run()
+    const second = await run()
+
+    expect(xeroPosts()).toHaveLength(1)
+    expect(outcome(second.body, "99-101")).toMatchObject({
+      outcome: "skipped",
+      reason: expect.stringContaining("already made today"),
+    })
+    expect(await db.select().from(invoiceRun)).toHaveLength(1)
+  })
+
+  it("carries on past a blocked project and a rejected create, and answers 500", async () => {
+    await clock(new Date().toISOString())
+    const today = londonDate(NOW())
+    const entryStart = yesterdayAt(9, today)
+    await addProject({
+      code: "99-201",
+      name: "Blocked",
+      anchor: today,
+      contact: false,
+      entryStart,
+    })
+    await addProject({
+      code: "99-202",
+      name: "Rejected",
+      anchor: today,
+      entryStart,
+    })
+    await addProject({
+      code: "99-203",
+      name: "Clean",
+      anchor: today,
+      entryStart,
+    })
+    rejectInvoicesStartingWith("99-202")
+
+    const { status, body } = await run()
+
+    expect(status).toBe(500)
+    expect(outcome(body, "99-201")).toMatchObject({
+      outcome: "skipped",
+      reason: expect.stringContaining("no Xero contact"),
+    })
+    expect(outcome(body, "99-202")).toMatchObject({ outcome: "failed" })
+    expect(outcome(body, "99-203")).toMatchObject({
+      outcome: "created",
+      invoiceNumber: "99-203-I01",
+    })
+  })
+})
+
+describe("GET /api/cron/invoices: the calendar", () => {
+  const entryStart = new Date("2026-06-10T09:00:00Z")
+
+  it("counts the London date: 23:30 UTC the day before is already the invoice date in summer", async () => {
+    await clock("2026-06-14T23:30:00Z")
+    await addProject({
+      code: "99-301",
+      name: "Summer",
+      anchor: "2026-06-15",
+      entryStart,
+    })
+
+    const { body } = await run()
+
+    expect(body.date).toBe("2026-06-15")
+    expect(outcome(body, "99-301")).toMatchObject({ outcome: "created" })
+  })
+
+  it("is not yet the invoice date at 22:30 UTC the day before", async () => {
+    await clock("2026-06-14T22:30:00Z")
+    await addProject({
+      code: "99-301",
+      name: "Summer",
+      anchor: "2026-06-16",
+      entryStart,
+    })
+
+    const { body } = await run()
+
+    expect(outcome(body, "99-301")).toMatchObject({ outcome: "skipped" })
+    expect(xeroPosts()).toHaveLength(0)
+  })
+
+  it("honours an extra date and a skipped date, as the forecast does", async () => {
+    await clock("2026-06-15T10:00:00Z")
+    const skipped = await addProject({
+      code: "99-401",
+      name: "Skipped",
+      anchor: "2026-06-15",
+      entryStart,
+    })
+    const extra = await addProject({
+      code: "99-402",
+      name: "Extra",
+      anchor: "2026-06-16",
+      entryStart,
+    })
+    await db
+      .update(project)
+      .set({ skippedInvoiceDates: ["2026-06-15"] })
+      .where(eq(project.id, skipped.projectId))
+    await db
+      .update(project)
+      .set({ extraInvoiceDates: ["2026-06-15"] })
+      .where(eq(project.id, extra.projectId))
+
+    const { body } = await run()
+
+    expect(outcome(body, "99-401")).toMatchObject({ outcome: "skipped" })
+    expect(outcome(body, "99-402")).toMatchObject({ outcome: "created" })
+  })
+})

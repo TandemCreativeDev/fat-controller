@@ -35,6 +35,7 @@ export const TOOLS = [
   "sync_status",
   "get_analysis_pack",
   "get_forecast_pack",
+  "get_invoicing",
 ] as const
 export type ToolName = (typeof TOOLS)[number]
 
@@ -48,6 +49,7 @@ type Hidden = { hidden: string }
 export const PAGES: Record<string, readonly ToolName[] | Hidden> = {
   "/": { hidden: "Redirects to /forecast." },
   "/forecast": ["get_forecast", "get_balances", "get_forecast_pack"],
+  "/invoices": ["get_invoicing", "run_query"],
   "/pnl": ["get_pnl", "get_analysis_pack"],
   "/clients": ["get_clients", "get_aged_debtors"],
   "/staff": ["get_staff_pay", "get_take_home"],

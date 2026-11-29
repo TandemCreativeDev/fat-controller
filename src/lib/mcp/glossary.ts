@@ -26,6 +26,7 @@ export const DICTIONARY = `# Fat Controller data dictionary
 - Payout day: the last working day of the month, when take-home (dividends) is paid.
 - Forecast: projects each project's invoices from tracked hours (Solidtime) and pay rates, contractor bills, running costs, set-asides and VAT, day by day, to work out take-home.
 - Corporation Tax (CT): estimated per financial year from the ledger, with marginal relief; ct_paid_years lists years already paid.
+- Invoicing: each active client project is invoiced from its unbilled Solidtime time. A preview is what the next invoice would hold if created now (lines, totals, the Solidtime total and the difference, the number, due date, warnings and what blocks it). A run (invoice_run) is one attempt to create it. Invoices are created as drafts in Xero by the daily cron or by a director on the Invoices page, then reviewed and sent in Xero. You cannot create one: get_invoicing only reads.
 
 ## Where things are
 - xero_*: raw Xero cache, synced daily (and on demand). Every row keeps raw jsonb beside typed columns.

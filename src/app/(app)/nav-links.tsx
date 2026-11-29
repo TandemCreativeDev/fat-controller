@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils"
 // Dashboard pages share the period switch, so the chosen period follows the nav.
 const nav = [
   { href: "/forecast", label: "Forecast", periodic: false },
+  { href: "/invoices", label: "Invoices", periodic: false },
   { href: "/pnl", label: "P&L", periodic: true },
   { href: "/clients", label: "Clients", periodic: true },
   { href: "/staff", label: "Staff", periodic: true },
@@ -66,7 +67,7 @@ export function BottomNav() {
   return (
     <nav
       aria-label="Main"
-      className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-7 border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom)] text-xs backdrop-blur-md md:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-8 border-t border-border bg-background/95 pb-[env(safe-area-inset-bottom)] text-xs backdrop-blur-md md:hidden"
     >
       {nav.map((n) => {
         const active = pathname.startsWith(n.href)
