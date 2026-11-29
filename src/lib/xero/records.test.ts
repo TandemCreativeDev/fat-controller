@@ -263,6 +263,14 @@ describe("sentAtFromHistory", () => {
       ],
       "2026-01-06T00:00:00.000Z",
     ],
+    [
+      "marked as sent in Xero, which records it in lower case",
+      [
+        record("Invoice sent", "2026-01-03T00:00:00Z"),
+        record("Approved", "2026-01-02T00:00:00Z"),
+      ],
+      "2026-01-03T00:00:00.000Z",
+    ],
   ])("%s", (_, records, expected) => {
     expect(sentAt(...records)).toBe(expected)
   })
