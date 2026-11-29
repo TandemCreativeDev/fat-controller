@@ -126,6 +126,8 @@ export type InvoicePreview = {
   solidtimeTotalGbp: string | null
   differenceGbp: string | null
   entries: { id: string; seconds: number }[]
+  /** How many of the entries started before the window: timers an earlier run left running. */
+  carriedOver: number
   warnings: Warning[]
   problems: Problem[]
   fingerprint: string
@@ -335,6 +337,7 @@ export async function previewInvoice(
             id: solidtimeTimeEntry.id,
             userId: solidtimeTimeEntry.userId,
             projectId: solidtimeTimeEntry.projectId,
+            start: solidtimeTimeEntry.start,
             seconds: solidtimeTimeEntry.durationSeconds,
             start: solidtimeTimeEntry.start,
           })
@@ -514,6 +517,7 @@ export async function previewInvoice(
         ? null
         : difference(priced.totalGbp, solidtimeTotalGbp),
     entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
+    carriedOver: entryRows.filter((e) => e.start <= cutoff).length,
     warnings,
     problems,
   }
