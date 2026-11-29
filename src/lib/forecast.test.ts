@@ -3444,6 +3444,7 @@ describe("days and cost from the ledger", () => {
     timeEntryId: e.id,
     seconds: e.seconds,
     userId: e.userId as string | null,
+    date: e.date as string | null,
   })
   const base = (over: Partial<ForecastInput> = {}) =>
     baseInput({
@@ -3509,7 +3510,12 @@ describe("days and cost from the ledger", () => {
   })
 
   it("counts a billed entry missing from Solidtime in days, not cost, and warns", () => {
-    const gone = { timeEntryId: "gone", seconds: 5400, userId: null }
+    const gone = {
+      timeEntryId: "gone",
+      seconds: 5400,
+      userId: null,
+      date: null,
+    }
     const r = run(
       base({
         ledger: [ledger[0], { ...ledger[1], entries: [billedBy(late), gone] }],
@@ -3544,6 +3550,37 @@ describe("days and cost from the ledger", () => {
         (w) => w.kind === "invoice_no_ledger"
       )
     ).toEqual([])
+  })
+
+  it("shows each invoice's period from the first day it billed", () => {
+    const r = run(base({ ledger }))
+    expect(invoice(r, "inv0")).toMatchObject({
+      periodStart: "2026-05-01",
+      periodEnd: "2026-05-15",
+    })
+    expect(invoice(r, "inv1")).toMatchObject({
+      periodStart: "2026-05-10",
+      periodEnd: "2026-05-29",
+    })
+  })
+
+  it("never starts a period after it ends when two invoices share a date", () => {
+    const r = run(
+      base({
+        invoices: [
+          raised("inv0", "AAA-I1", "2026-05-15"),
+          raised("inv1", "AAA-I2", "2026-05-15"),
+        ],
+      })
+    )
+    for (const id of ["inv0", "inv1"]) {
+      const i = invoice(r, id)
+      expect(i.periodStart <= i.periodEnd).toBe(true)
+    }
+    expect(invoice(r, "inv1")).toMatchObject({
+      periodStart: "2026-05-15",
+      trackedDays: "0.0000",
+    })
   })
 
   it("starts the next invoice from the ledger's cutoff", () => {

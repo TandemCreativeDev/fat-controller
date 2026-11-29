@@ -346,6 +346,7 @@ export async function loadForecastInput(
         timeEntryId: invoiceRunEntry.timeEntryId,
         seconds: invoiceRunEntry.durationSeconds,
         userId: solidtimeTimeEntry.userId,
+        start: solidtimeTimeEntry.start,
       })
       .from(invoiceRunEntry)
       .innerJoin(invoiceRun, eq(invoiceRun.id, invoiceRunEntry.runId))
@@ -485,6 +486,7 @@ export async function loadForecastInput(
                   timeEntryId: e.timeEntryId,
                   seconds: e.seconds,
                   userId: e.userId,
+                  date: e.start ? londonDate(e.start) : null,
                 })),
             },
           ]

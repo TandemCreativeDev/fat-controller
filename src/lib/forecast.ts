@@ -191,6 +191,8 @@ export type LedgerEntryInput = {
   seconds: number
   /** The Solidtime user; null once the entry is gone from Solidtime. */
   userId: string | null
+  /** London date of the entry's start; null once the entry is gone from Solidtime. */
+  date: string | null
 }
 
 /** One created invoice's run in the ledger. */
@@ -936,10 +938,12 @@ function ledgerFigures(
   const lost = new D(missing).div(
     new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
   )
+  const dates = run.entries.flatMap((e) => (e.date ? [e.date] : [])).sort()
   return {
     tracked: known.tracked.plus(lost),
     cost: known.cost,
     missingSeconds: missing,
+    firstDate: dates[0] ?? null,
   }
 }
 
@@ -1046,6 +1050,8 @@ function buildInvoices(
         tracked = billed.tracked
         cost = billed.cost
       }
+      // Shown from the first day it billed, and never after its own date.
+      const periodStart = billed?.firstDate ?? from
       const amount = new D(inv.subTotal)
       out.push({
         ledgerMissingSeconds: billed?.missingSeconds,
@@ -1060,7 +1066,8 @@ function buildInvoices(
         invoiceDate: inv.invoiceDate,
         dueDate: inv.dueDate ?? inv.invoiceDate,
         dueDateRaw: inv.dueDate ?? inv.invoiceDate,
-        periodStart: from,
+        periodStart:
+          periodStart < inv.invoiceDate ? periodStart : inv.invoiceDate,
         periodEnd: inv.invoiceDate,
         trackedDays: tracked.toFixed(4),
         forecastDays: "0.0000",
