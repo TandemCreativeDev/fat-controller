@@ -16,12 +16,16 @@ export type CronOutcome = {
   outcome: "created" | "skipped" | "failed"
   reason?: string
   invoiceNumber?: string
+  /** What the preview warned of, such as a timer left running. */
+  warnings?: string[]
 }
 
 async function invoiceProject(
   projectId: string,
   until: Date
-): Promise<Pick<CronOutcome, "outcome" | "reason" | "invoiceNumber">> {
+): Promise<
+  Pick<CronOutcome, "outcome" | "reason" | "invoiceNumber" | "warnings">
+> {
   // The first create reconciles past invoices, which can change the preview once.
   for (let attempt = 0; attempt < 2; attempt++) {
     const preview = await previewInvoice(projectId, until)
@@ -34,7 +38,13 @@ async function invoiceProject(
       source: "scheduled",
     })
     if (result.ok)
-      return { outcome: "created", invoiceNumber: result.invoiceNumber }
+      return {
+        outcome: "created",
+        invoiceNumber: result.invoiceNumber,
+        ...(preview.warnings.length
+          ? { warnings: preview.warnings.map((w) => w.message) }
+          : {}),
+      }
     if (result.reason !== "changed" || attempt === 1)
       return { outcome: "failed", reason: result.message }
   }
