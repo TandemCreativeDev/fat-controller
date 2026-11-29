@@ -146,7 +146,10 @@ function ProjectCard({ item }: { item: InvoicingProject }) {
             ? "All time up to "
             : `Time from ${formatAsOf(new Date(p.window.from))} to `}
           {formatAsOf(new Date(p.window.to))}, {p.entryCount}{" "}
-          {p.entryCount === 1 ? "entry" : "entries"}.
+          {p.entryCount === 1 ? "entry" : "entries"}
+          {p.carriedOver > 0 &&
+            `, with ${p.carriedOver} carried over from a timer left running at the last invoice`}
+          .
         </p>
 
         <ActionForm

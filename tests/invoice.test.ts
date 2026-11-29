@@ -913,6 +913,7 @@ describe("a running timer", () => {
 
     expect(kinds(preview)).toEqual([])
     expect(preview.entries.map((e) => e.id)).not.toContain(running)
+    expect(preview.carriedOver).toBe(0)
     expect(preview.warnings).toContainEqual({
       kind: "timer_running",
       timers: [
@@ -951,6 +952,7 @@ describe("a running timer", () => {
 
     expect(next.problems).toEqual([])
     expect(next.entries).toEqual([{ id: running, seconds: 2 * HOUR }])
+    expect(next.carriedOver).toBe(1)
     expect(next.warnings).toEqual([])
     expect(await createAt(LATER)).toMatchObject({
       ok: true,
