@@ -202,6 +202,8 @@ export type LedgerRunInput = {
   /** The instant up to which the project's time was billed. */
   cutoffAt: string
   entries: LedgerEntryInput[]
+  /** Entries it left out while their timer ran, which the next invoice bills. */
+  deferredEntryIds: string[]
 }
 
 export type SalesInvoiceInput = {
@@ -947,7 +949,10 @@ function ledgerFigures(
   }
 }
 
-/** Days per person from finished entries that started after the cutoff and no invoice billed. */
+/**
+ * Days per person from finished entries no invoice billed that started after
+ * the cutoff, or that a run of the project left out while their timer ran.
+ */
 function unbilledDays(
   input: ForecastInput,
   project: ProjectInput,
@@ -958,6 +963,11 @@ function unbilledDays(
   const billed = new Set(
     input.ledger.flatMap((r) => r.entries.map((e) => e.timeEntryId))
   )
+  const deferred = new Set(
+    input.ledger
+      .filter((r) => r.projectId === project.id)
+      .flatMap((r) => r.deferredEntryIds)
+  )
   const perDay = new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
   const out = new Map<string, Dec>()
   for (const e of input.entries) {
@@ -965,7 +975,7 @@ function unbilledDays(
       e.running ||
       e.seconds <= 0 ||
       e.date > to ||
-      new Date(e.start) <= cutoff ||
+      (new Date(e.start) <= cutoff && !deferred.has(e.id)) ||
       !e.projectId ||
       !project.solidtimeProjectIds.includes(e.projectId) ||
       billed.has(e.id)

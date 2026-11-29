@@ -3462,12 +3462,14 @@ describe("days and cost from the ledger", () => {
       projectId: "pa",
       cutoffAt: "2026-05-15T23:59:59.999Z",
       entries: [billedBy(early)],
+      deferredEntryIds: [],
     },
     {
       invoiceId: "inv1",
       projectId: "pa",
       cutoffAt: "2026-05-29T23:59:59.999Z",
       entries: [billedBy(late), billedBy(after)],
+      deferredEntryIds: [],
     },
   ]
   const invoice = (r: ReturnType<typeof run>, id: string) =>
@@ -3595,6 +3597,7 @@ describe("days and cost from the ledger", () => {
             projectId: "pa",
             cutoffAt: "2026-05-29T22:59:59.999Z",
             entries: [billedBy(late)],
+            deferredEntryIds: [],
           },
         ],
       })
@@ -3604,6 +3607,31 @@ describe("days and cost from the ledger", () => {
     )!
     expect(next.trackedDays).toBe("1.0000")
     expect(next.periodStart).toBe("2026-05-30")
+  })
+
+  it("bills on the next invoice a timer a run left running", () => {
+    const timer = entry("u-c1", "st-a", "2026-05-29", 3.75, {
+      start: "2026-05-29T09:00:00.000Z",
+    })
+    const r = run(
+      base({
+        entries: [late, timer],
+        invoices: [raised("inv1", "AAA-I2", "2026-05-29")],
+        ledger: [
+          {
+            invoiceId: "inv1",
+            projectId: "pa",
+            cutoffAt: "2026-05-29T10:00:00.000Z",
+            entries: [billedBy(late)],
+            deferredEntryIds: [timer.id],
+          },
+        ],
+      })
+    )
+    const next = r.invoices.find(
+      (i) => i.status === "forecast" && i.projectId === "pa"
+    )!
+    expect(next.trackedDays).toBe("0.5000")
   })
 
   it("starts the next invoice from the ledger's cutoff", () => {
@@ -3621,6 +3649,7 @@ describe("days and cost from the ledger", () => {
             projectId: "pa",
             cutoffAt: "2026-05-29T10:00:00.000Z",
             entries: [billedBy(late)],
+            deferredEntryIds: [],
           },
         ],
       })
@@ -3650,6 +3679,7 @@ describe("days and cost from the ledger", () => {
             projectId: "pa",
             cutoffAt: "2026-05-29T10:00:00.000Z",
             entries: [billedBy(late)],
+            deferredEntryIds: [],
           },
         ],
       })
