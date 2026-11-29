@@ -63,6 +63,13 @@ export const invoiceRun = pgTable(
     solidtimeTotalGbp: money("solidtime_total_gbp"),
     dueDate: date("due_date"),
     error: text("error"),
+    /**
+     * The Solidtime tag the run puts on its entries, named as it was when the
+     * run first tagged, so a later template change never loses it. Null until
+     * then.
+     */
+    tagName: text("tag_name"),
+    tagId: text("tag_id"),
     /** Null for a scheduled run. */
     createdBy: text("created_by").references(() => user.id, {
       onDelete: "set null",
@@ -83,6 +90,10 @@ export const invoiceRun = pgTable(
     check(
       "invoice_run_created_has_number",
       sql`${t.status} not in ('created', 'tagged') or ${t.xeroInvoiceNumber} is not null`
+    ),
+    check(
+      "invoice_run_tag_pair",
+      sql`(${t.tagName} is null) = (${t.tagId} is null)`
     ),
   ]
 )
