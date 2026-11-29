@@ -31,6 +31,7 @@ GRANT SELECT ON "forecast_snapshot" TO fc_analyst;
 GRANT SELECT ON "hold_back" TO fc_analyst;
 GRANT SELECT ON "invoice_expectation" TO fc_analyst;
 GRANT SELECT ON "invoice_run" TO fc_analyst;
+GRANT SELECT ON "invoice_run_deferred_entry" TO fc_analyst;
 GRANT SELECT ON "invoice_run_entry" TO fc_analyst;
 GRANT SELECT ON "pay_rate" TO fc_analyst;
 GRANT SELECT ON "person" TO fc_analyst;

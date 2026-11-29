@@ -103,6 +103,25 @@ export const invoiceRunEntry = pgTable(
   ]
 )
 
+/**
+ * A time entry whose timer was still running when a run was created, so the
+ * run left it out. It started before the run's cutoff, so the next invoice
+ * bills it by this record once it is stopped.
+ */
+export const invoiceRunDeferredEntry = pgTable(
+  "invoice_run_deferred_entry",
+  {
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => invoiceRun.id, { onDelete: "cascade" }),
+    /** No foreign key, as in `invoice_run_entry`: an entry deleted in Solidtime is simply never billed. */
+    timeEntryId: uuid("time_entry_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    startedAt: tstz("started_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.runId, t.timeEntryId] })]
+)
+
 export const reconcileDecisionKind = pgEnum("reconcile_decision_kind", [
   "window",
   "lump_sum",
