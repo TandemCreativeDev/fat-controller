@@ -3,18 +3,37 @@ import { join, relative, sep } from "node:path"
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
+import { randomUUID } from "node:crypto"
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
+import { db } from "@/db"
+import {
+  invoiceRun,
+  invoiceRunEntry,
+  settings,
+  xeroInvoice,
+  xeroPayment,
+} from "@/db/schema"
+import { addDays, londonDate } from "@/lib/forecast"
 import { settingKeys } from "@/lib/settings"
 import { ALLOWED } from "@/lib/mcp/access"
-import { PAGES, SETTINGS, TOOLS, isHidden } from "@/lib/mcp/coverage"
+import {
+  FORECAST_SECTIONS,
+  NESTED,
+  PAGES,
+  SETTINGS,
+  TOOLS,
+  isHidden,
+} from "@/lib/mcp/coverage"
 import { DICTIONARY } from "@/lib/mcp/glossary"
 import { createServer } from "@/lib/mcp/server"
+import { addProject, seedBase } from "./invoice-stub"
 
 /**
  * The app and the MCP analyst move together: a page, table or setting added to
- * one without the other fails here (fields and settings also fail the
- * typecheck, through src/lib/mcp/coverage.ts).
+ * one without the other fails here (fields, nested fields and settings also fail
+ * the typecheck, through src/lib/mcp/coverage.ts).
  */
 
 const APP = join(process.cwd(), "src", "app", "(app)")
@@ -27,6 +46,24 @@ function pageRoutes(dir = APP): string[] {
     const route = relative(APP, dir).split(sep).filter(Boolean).join("/")
     return [`/${route}`]
   })
+}
+
+/** Every object at a dot path of a tool's result, walking through arrays. */
+function objectsAt(root: unknown, path: string): Record<string, unknown>[] {
+  let level: unknown[] = [root]
+  for (const key of path ? path.split(".") : [])
+    level = level
+      .flatMap((v) =>
+        typeof v === "object" && v !== null
+          ? [(v as Record<string, unknown>)[key]]
+          : []
+      )
+      .flat()
+  return level
+    .flat()
+    .filter(
+      (v): v is Record<string, unknown> => typeof v === "object" && v !== null
+    )
 }
 
 const client = new Client({ name: "parity", version: "1" })
@@ -81,5 +118,127 @@ describe("MCP parity with the app", () => {
       .filter(([, v]) => !isHidden(v))
       .map(([k]) => k)
     expect(Object.keys(JSON.parse(text)).sort()).toEqual(shown.sort())
+  })
+
+  describe("nested fields", () => {
+    const results = new Map<string, unknown>()
+
+    beforeAll(async () => {
+      const now = new Date()
+      await seedBase(now)
+      await db.delete(xeroPayment)
+      const today = londonDate(now)
+      const { projectId, entryId } = await addProject({
+        code: "99-701",
+        name: "Parity example",
+        anchor: today,
+        entryStart: new Date(`${addDays(today, -4)}T09:00:00Z`),
+      })
+      const operating = randomUUID()
+      await db.insert(settings).values({
+        key: "bank_account_roles",
+        value: { [operating]: "operating" },
+      })
+      const raised = async (number: string, date: string) => {
+        const invoiceId = randomUUID()
+        await db.insert(xeroInvoice).values({
+          invoiceId,
+          type: "ACCREC",
+          invoiceNumber: number,
+          date,
+          status: "PAID",
+          subTotal: "400.00",
+          totalTax: "0.00",
+          total: "400.00",
+          amountDue: "0.00",
+          amountPaid: "400.00",
+          raw: {},
+        })
+        await db.insert(xeroPayment).values({
+          paymentId: randomUUID(),
+          invoiceId,
+          paymentType: "ACCRECPAYMENT",
+          date: addDays(today, -1),
+          amount: "400.00",
+          bankAccountId: operating,
+          status: "AUTHORISED",
+          raw: {},
+        })
+        return invoiceId
+      }
+      const byLedger = await raised("99-701-I01", addDays(today, -3))
+      await raised("99-701-I02", addDays(today, -2))
+      const [run] = await db
+        .insert(invoiceRun)
+        .values({
+          projectId,
+          windowFrom: new Date("2026-01-01T00:00:00Z"),
+          windowTo: new Date(`${addDays(today, -3)}T23:00:00Z`),
+          cutoffAt: new Date(`${addDays(today, -3)}T23:00:00Z`),
+          status: "created",
+          source: "reconciled",
+          xeroInvoiceId: byLedger,
+          xeroInvoiceNumber: "99-701-I01",
+          totalGbp: "400.00",
+        })
+        .returning({ id: invoiceRun.id })
+      await db.insert(invoiceRunEntry).values({
+        runId: run.id,
+        timeEntryId: entryId,
+        durationSeconds: 8 * 3600,
+      })
+
+      for (const name of new Set(NESTED.map((s) => s.tool))) {
+        const res = await client.callTool({
+          name,
+          arguments:
+            name === "get_forecast" ? { sections: [...FORECAST_SECTIONS] } : {},
+        })
+        const text = (res.content as { type: string; text: string }[])[0].text
+        expect(res.isError, `${name}: ${text}`).toBeFalsy()
+        results.set(name, JSON.parse(text))
+      }
+    })
+
+    it("only maps shapes to tools that exist, with a reason for each hidden field", () => {
+      for (const s of NESTED) {
+        expect(TOOLS, s.path).toContain(s.tool)
+        for (const [field, v] of Object.entries(s.fields))
+          if (isHidden(v)) expect(v.hidden, field).not.toBe("")
+      }
+    })
+
+    it.each(NESTED.map((s) => [`${s.tool} ${s.path || "(root)"}`, s] as const))(
+      "%s: every field the tool returns is mapped, and no hidden one is",
+      (_, s) => {
+        const returned = new Set(
+          objectsAt(results.get(s.tool), s.path).flatMap(Object.keys)
+        )
+        const shown = Object.entries(s.fields)
+          .filter(([, v]) => !isHidden(v))
+          .map(([k]) => k)
+        const hidden = Object.entries(s.fields)
+          .filter(([, v]) => isHidden(v))
+          .map(([k]) => k)
+        expect([...returned].filter((k) => !shown.includes(k))).toEqual([])
+        expect(hidden.filter((k) => returned.has(k))).toEqual([])
+      }
+    )
+
+    it("is checked against real output, not empty lists", () => {
+      for (const [tool, path] of [
+        ["get_forecast", "months"],
+        ["get_forecast", "invoices"],
+        ["get_forecast", "timeline"],
+        ["get_forecast", "invoicePayments"],
+        ["get_set_asides", "years"],
+        ["get_set_asides", "years.invoices"],
+        ["get_invoicing", ""],
+      ])
+        expect(
+          objectsAt(results.get(tool), path).length,
+          `${tool} ${path}`
+        ).toBeGreaterThan(0)
+    })
   })
 })
