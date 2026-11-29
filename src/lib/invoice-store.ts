@@ -137,9 +137,13 @@ const rawRateSchema = z.looseObject({ billable_rate: z.number().nullish() })
 
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
 
-/** Entries a created run of the project left out because their timer was running. */
-const deferred = (projectId: string) =>
-  sql`exists (select 1 from invoice_run_deferred_entry d join invoice_run r on r.id = d.run_id where d.time_entry_id = ${solidtimeTimeEntry.id} and r.project_id = ${projectId} and r.status in ('created', 'tagged'))`
+/**
+ * Entries that must be billed whatever their start: those a run left out
+ * because their timer was running, and those a deleted or voided invoice
+ * freed. They follow the entry, not the run's project, so an entry moved to
+ * another project in Solidtime is billed there.
+ */
+const deferred = sql`(exists (select 1 from invoice_run_deferred_entry d join invoice_run r on r.id = d.run_id where d.time_entry_id = ${solidtimeTimeEntry.id} and r.status in ('created', 'tagged', 'released')) or exists (select 1 from invoice_run_released_entry x where x.time_entry_id = ${solidtimeTimeEntry.id}))`
 
 /** The numbers the ledger holds for the project, which stay taken even if Xero later deletes the invoice. */
 const ledgerNumbers = (projectId: string) =>
@@ -153,7 +157,7 @@ const ledgerNumbers = (projectId: string) =>
       and(
         eq(invoiceRun.projectId, projectId),
         isNotNull(invoiceRun.xeroInvoiceNumber),
-        inArray(invoiceRun.status, ["pending", "created", "tagged"])
+        inArray(invoiceRun.status, ["pending", "created", "tagged", "released"])
       )
     )
 
@@ -327,7 +331,7 @@ export async function previewInvoice(
   )
   const inWindow = and(
     inArray(solidtimeTimeEntry.projectId, solidtimeIds),
-    or(gt(solidtimeTimeEntry.start, cutoff), deferred(projectId), loggedLate),
+    or(gt(solidtimeTimeEntry.start, cutoff), deferred, loggedLate),
     lte(solidtimeTimeEntry.start, until)
   )
   const [windowRows, running, members, stProjects] = solidtimeIds.length
