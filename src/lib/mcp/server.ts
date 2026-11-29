@@ -440,7 +440,7 @@ export function createServer(caller: Caller): McpServer {
 
   tool(
     "get_invoicing",
-    "What the Invoices page shows: each active client project's next invoice date and invoice preview (lines, days, totals, the Solidtime total and the difference, number, due date, warnings and what blocks it), the past invoice runs, and every past Xero invoice under a project code with how it reconciled (matched, skipped, flagged or resolved, invoiced days against tracked days). Read-only: invoices are created as drafts by the daily cron or by a director.",
+    "What the Invoices page shows: each active client project's next invoice date and invoice preview (lines, days, totals, the Solidtime total and the difference, number, due date, warnings such as a timer left running, and what blocks it), the past invoice runs with any running timers they left for the next invoice, and every past Xero invoice under a project code with how it reconciled (matched, skipped, flagged or resolved, invoiced days against tracked days). Read-only: invoices are created as drafts by the daily cron or by a director.",
     {},
     async () => json(await getInvoicing(), PACK_BYTES)
   )

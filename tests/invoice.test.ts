@@ -6,6 +6,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { db, pool } from "@/db"
 import {
   invoiceRun,
+  invoiceRunDeferredEntry,
   invoiceRunEntry,
   project,
   projectSolidtime,
@@ -355,6 +356,7 @@ describe("previewInvoice: the window", () => {
     expect(preview.warnings).toEqual([
       expect.objectContaining({ kind: "logged_late", count: 2, hours: "2.00" }),
       expect.objectContaining({ kind: "flagged_invoices", count: 1 }),
+      expect.objectContaining({ kind: "timer_running" }),
     ])
     expect([lateOne, lateTwo]).not.toContain(preview.entries[0].id)
     expect(preview.invoiceNumber).toBe("99-901-I03")
@@ -538,11 +540,6 @@ describe("previewInvoice: blocking problems", () => {
       "an item at another price",
       "item_price_differs",
       () => db.update(xeroItem).set({ salesUnitPrice: "425.0000" }),
-    ],
-    [
-      "a timer running",
-      "timer_running",
-      () => addEntry({ start: "2026-03-03T09:00:00Z", running: true }),
     ],
     ["no entries", "no_entries", () => db.delete(solidtimeTimeEntry)],
     [
@@ -877,5 +874,118 @@ describe("createInvoice", () => {
 
     expect(result).toMatchObject({ ok: true, status: "created" })
     expect(patches()).toHaveLength(0)
+  })
+})
+
+describe("a running timer", () => {
+  const LATER = new Date("2026-07-31T23:00:00Z")
+  const LATEST = new Date("2026-08-31T23:00:00Z")
+  let running: string
+
+  beforeEach(async () => {
+    await addEntry({ start: "2026-03-02T09:00:00Z", seconds: 4 * HOUR })
+    running = await addEntry({
+      start: "2026-03-03T09:00:00Z",
+      running: true,
+      userId: BOB,
+    })
+  })
+
+  const createAt = async (until: Date) => {
+    const preview = await previewInvoice(projectId, until)
+    return createInvoice(projectId, until, preview.fingerprint, {
+      source: "scheduled",
+    })
+  }
+  const stop = () =>
+    db
+      .update(solidtimeTimeEntry)
+      .set({
+        end: new Date("2026-03-03T11:00:00Z"),
+        durationSeconds: 2 * HOUR,
+      })
+      .where(eq(solidtimeTimeEntry.id, running))
+  const billings = async () =>
+    (await runRows()).filter((r) => r.timeEntryId === running)
+
+  it("does not block, and warns who and since when", async () => {
+    const preview = await fresh()
+
+    expect(kinds(preview)).toEqual([])
+    expect(preview.entries.map((e) => e.id)).not.toContain(running)
+    expect(preview.warnings).toContainEqual({
+      kind: "timer_running",
+      timers: [
+        {
+          entryId: running,
+          userId: BOB,
+          name: "Bob Example",
+          since: "2026-03-03T09:00:00.000Z",
+        },
+      ],
+      message: expect.stringMatching(/Bob Example.*3 Mar 2026, 09:00/),
+    })
+  })
+
+  it("creates the invoice without it and records it as running", async () => {
+    const result = await createNow()
+
+    expect(result).toMatchObject({ ok: true, invoiceNumber: "99-901-I01" })
+    expect(await billings()).toEqual([])
+    const [run] = await runs()
+    expect(await db.select().from(invoiceRunDeferredEntry)).toEqual([
+      {
+        runId: run.id,
+        timeEntryId: running,
+        userId: BOB,
+        startedAt: new Date("2026-03-03T09:00:00Z"),
+      },
+    ])
+  })
+
+  it("bills it on the next invoice once stopped, and never twice", async () => {
+    await createNow()
+    await stop()
+
+    const next = await previewInvoice(projectId, LATER)
+
+    expect(next.problems).toEqual([])
+    expect(next.entries).toEqual([{ id: running, seconds: 2 * HOUR }])
+    expect(next.warnings).toEqual([])
+    expect(await createAt(LATER)).toMatchObject({
+      ok: true,
+      invoiceNumber: "99-901-I02",
+    })
+    expect(await billings()).toHaveLength(1)
+
+    const after = await previewInvoice(projectId, LATEST)
+    expect(after.entries).toEqual([])
+    expect(after.warnings).toEqual([])
+  })
+
+  it("warns and leaves it out again while it is still running", async () => {
+    await createNow()
+    await addEntry({ start: "2026-07-02T09:00:00Z" })
+
+    const next = await previewInvoice(projectId, LATER)
+    expect(next.warnings.map((w) => w.kind)).toEqual(["timer_running"])
+    await createAt(LATER)
+    await stop()
+
+    const after = await previewInvoice(projectId, LATEST)
+    expect(after.entries.map((e) => e.id)).toEqual([running])
+  })
+
+  it("drops it quietly once it is deleted in Solidtime", async () => {
+    await createNow()
+    await db
+      .delete(solidtimeTimeEntry)
+      .where(eq(solidtimeTimeEntry.id, running))
+
+    const next = await previewInvoice(projectId, LATER)
+
+    expect(next.entries).toEqual([])
+    expect(next.warnings).toEqual([])
+    expect(kinds(next)).toEqual(["no_entries"])
   })
 })

@@ -1,10 +1,14 @@
+import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
+import { eq } from "drizzle-orm"
 import { Client } from "pg"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 
+import { db } from "@/db"
+import { solidtimeTimeEntry } from "@/db/schema"
 import { addDays, londonDate } from "@/lib/forecast"
 
 import {
@@ -137,11 +141,22 @@ describe("get_invoicing", () => {
     const now = new Date()
     await seedBase(now)
     const today = londonDate(now)
-    const { projectId } = await addProject({
+    const { projectId, entryId } = await addProject({
       code: "99-601",
       name: "Analyst example",
       anchor: today,
       entryStart: new Date(`${addDays(today, -1)}T09:00:00Z`),
+    })
+    const [entry] = await db
+      .select()
+      .from(solidtimeTimeEntry)
+      .where(eq(solidtimeTimeEntry.id, entryId))
+    await db.insert(solidtimeTimeEntry).values({
+      ...entry,
+      id: randomUUID(),
+      start: new Date(`${addDays(today, -1)}T13:00:00Z`),
+      end: null,
+      durationSeconds: 0,
     })
 
     const client = new McpClient({ name: "invoicing", version: "1" })
@@ -166,6 +181,13 @@ describe("get_invoicing", () => {
     expect(data.projects[0].preview.lines).toEqual(expected.lines)
     expect(data.projects[0].preview.totalGbp).toBe(expected.totalGbp)
     expect(expected.lines.length).toBeGreaterThan(0)
+    expect(data.projects[0].preview.warnings).toEqual(expected.warnings)
+    expect(data.projects[0].preview.warnings).toContainEqual(
+      expect.objectContaining({
+        kind: "timer_running",
+        message: expect.stringContaining("Alice Example"),
+      })
+    )
     expect(fetchSpy).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
