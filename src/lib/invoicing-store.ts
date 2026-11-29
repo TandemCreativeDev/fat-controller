@@ -1,9 +1,14 @@
 import "server-only"
 
-import { and, desc, eq, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, sql } from "drizzle-orm"
 
 import { db } from "@/db"
-import { invoiceRun, project } from "@/db/schema"
+import {
+  invoiceRun,
+  invoiceRunDeferredEntry,
+  project,
+  solidtimeMember,
+} from "@/db/schema"
 import { londonDate } from "@/lib/forecast"
 import { previewInvoice, type InvoicePreview } from "@/lib/invoice-store"
 import { nextInvoiceDate } from "@/lib/invoice-schedule"
@@ -32,6 +37,8 @@ export type InvoicingRun = {
   status: "pending" | "created" | "failed" | "tagged"
   error: string | null
   untaggedEntries: number
+  /** Timers running when the run was made, whose time it left for the next invoice. */
+  runningTimers: { name: string; since: string }[]
 }
 
 export type PastInvoice = {
@@ -132,6 +139,27 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
     reconcileReport(),
   ])
 
+  const timers = runs.length
+    ? await db
+        .select({
+          runId: invoiceRunDeferredEntry.runId,
+          name: solidtimeMember.name,
+          since: invoiceRunDeferredEntry.startedAt,
+        })
+        .from(invoiceRunDeferredEntry)
+        .leftJoin(
+          solidtimeMember,
+          eq(solidtimeMember.userId, invoiceRunDeferredEntry.userId)
+        )
+        .where(
+          inArray(
+            invoiceRunDeferredEntry.runId,
+            runs.map((r) => r.id)
+          )
+        )
+        .orderBy(invoiceRunDeferredEntry.startedAt)
+    : []
+
   const previews = await Promise.all(
     projects.map(async (p): Promise<InvoicingProject> => {
       const { entries, ...preview } = await previewInvoice(p.id, now)
@@ -157,6 +185,12 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
         (r.status === "created" || r.status === "tagged")
           ? untagged
           : 0,
+      runningTimers: timers
+        .filter((t) => t.runId === r.id)
+        .map((t) => ({
+          name: t.name ?? "Someone",
+          since: t.since.toISOString(),
+        })),
     })),
     pastInvoices: report.map((p) => ({
       projectId: p.projectId,

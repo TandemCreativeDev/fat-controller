@@ -4,10 +4,15 @@ import { eq } from "drizzle-orm"
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { db, pool } from "@/db"
-import { invoiceRun, invoiceRunEntry, project } from "@/db/schema"
+import {
+  invoiceRun,
+  invoiceRunDeferredEntry,
+  invoiceRunEntry,
+  project,
+} from "@/db/schema"
 import { addDays, londonDate } from "@/lib/forecast"
 import { getInvoicing, reasonText } from "@/lib/invoicing-store"
-import { addProject, seedBase } from "./invoice-stub"
+import { ALICE, addProject, seedBase } from "./invoice-stub"
 
 afterAll(async () => {
   vi.unstubAllGlobals()
@@ -34,6 +39,7 @@ describe("reasonText", () => {
 describe("getInvoicing runs", () => {
   let projectId: string
   let entryId: string
+  let runId: string
 
   beforeEach(async () => {
     vi.stubGlobal("fetch", vi.fn())
@@ -46,7 +52,7 @@ describe("getInvoicing runs", () => {
       anchor: today,
       entryStart: new Date(`${addDays(today, -1)}T09:00:00Z`),
     }))
-    const runId = randomUUID()
+    runId = randomUUID()
     await db.insert(invoiceRun).values({
       id: runId,
       projectId,
@@ -77,5 +83,19 @@ describe("getInvoicing runs", () => {
 
     const { runs } = await getInvoicing()
     expect(runs[0].untaggedEntries).toBe(0)
+  })
+
+  it("names the timers that were running when the run was made", async () => {
+    await db.insert(invoiceRunDeferredEntry).values({
+      runId,
+      timeEntryId: randomUUID(),
+      userId: ALICE,
+      startedAt: new Date("2026-03-03T09:00:00Z"),
+    })
+
+    const { runs } = await getInvoicing()
+    expect(runs[0].runningTimers).toEqual([
+      { name: "Alice Example", since: "2026-03-03T09:00:00.000Z" },
+    ])
   })
 })
