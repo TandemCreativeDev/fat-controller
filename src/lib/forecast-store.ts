@@ -14,6 +14,7 @@ import {
   forecastSnapshot,
   holdBack,
   invoiceRun,
+  invoiceRunDeferredEntry,
   invoiceRunEntry,
   reserveRepayment,
   reserveCorrection,
@@ -298,6 +299,7 @@ export async function loadForecastInput(
     invoices,
     ledgerRuns,
     ledgerEntries,
+    deferredEntries,
     overrides,
     cash,
     history,
@@ -355,6 +357,12 @@ export async function loadForecastInput(
         eq(solidtimeTimeEntry.id, invoiceRunEntry.timeEntryId)
       )
       .where(inArray(invoiceRun.status, ["created", "tagged"])),
+    db
+      .select({
+        runId: invoiceRunDeferredEntry.runId,
+        timeEntryId: invoiceRunDeferredEntry.timeEntryId,
+      })
+      .from(invoiceRunDeferredEntry),
     db.select().from(forecastOverride),
     loadCashLines(settings, since),
     loadCashLines(settings, paymentsSince),
@@ -488,6 +496,9 @@ export async function loadForecastInput(
                   userId: e.userId,
                   date: e.start ? londonDate(e.start) : null,
                 })),
+              deferredEntryIds: deferredEntries
+                .filter((d) => d.runId === r.id)
+                .map((d) => d.timeEntryId),
             },
           ]
         : []
