@@ -88,7 +88,22 @@ function respond(url: URL, init: RequestInit | undefined) {
       })
     if (method === "POST") {
       if (postBehaviour === "reject")
-        return new Response("invalid", { status: 400 })
+        return Response.json(
+          {
+            ErrorNumber: 10,
+            Type: "ValidationException",
+            Message: "A validation exception occurred",
+            Elements: [
+              {
+                InvoiceNumber: body.InvoiceNumber,
+                ValidationErrors: [
+                  { Message: "The contact could not be found." },
+                ],
+              },
+            ],
+          },
+          { status: 400 }
+        )
       const created = {
         InvoiceID: randomUUID(),
         InvoiceNumber: body.InvoiceNumber,
@@ -684,9 +699,19 @@ describe("createInvoice", () => {
 
     const result = await createNow()
 
-    expect(result).toMatchObject({ ok: false, reason: "rejected" })
+    const reason =
+      "Xero POST Invoices failed: 400 The contact could not be found."
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "rejected",
+      message: reason,
+    })
     expect(await runs()).toEqual([
-      expect.objectContaining({ status: "failed", xeroInvoiceNumber: null }),
+      expect.objectContaining({
+        status: "failed",
+        xeroInvoiceNumber: null,
+        error: reason,
+      }),
     ])
     expect(await runRows()).toEqual([])
     const after = await fresh()
