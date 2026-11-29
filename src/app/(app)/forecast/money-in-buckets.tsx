@@ -334,7 +334,10 @@ function InvoiceCard({
         )}
       </div>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">{invoice.detail}</p>
+        <p className="text-xs text-muted-foreground">
+          {invoice.detail}
+          {invoice.row.basis === "dates" && " · days worked out by dates"}
+        </p>
         <Button
           type="button"
           variant="ghost"
