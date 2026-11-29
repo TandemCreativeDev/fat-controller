@@ -19,7 +19,7 @@ export default async function AppLayout({
             href="/"
             className="flex items-center font-heading text-[15px] font-semibold tracking-tight max-md:min-h-11"
           >
-            <span className="text-gradient-accent">fat-controller</span>
+            <span className="text-gradient-accent">Fat Controller</span>
           </Link>
           <NavLinks />
           <div className="ml-auto flex items-center gap-3 text-sm text-muted-foreground">

@@ -25,7 +25,7 @@ export default async function SignInPage({
       <Card className="w-full max-w-sm px-2 py-6">
         <CardHeader>
           <CardTitle className="text-gradient-accent font-heading text-2xl font-semibold tracking-[-0.03em]">
-            fat-controller
+            Fat Controller
           </CardTitle>
           <CardDescription>
             {connecting
