@@ -13,8 +13,9 @@ const SEARCH_DAYS = 400
 /** The first invoice date on or after the end date covers the last of the work. */
 function lastInvoiceDate(p: InvoiceSchedule): string | null {
   if (!p.endDate) return null
-  const span = Math.max(p.invoiceIntervalDays, 1)
-  return invoiceDates(p, p.endDate, addDays(p.endDate, span))[0] ?? p.endDate
+  return (
+    invoiceDates(p, p.endDate, addDays(p.endDate, SEARCH_DAYS))[0] ?? p.endDate
+  )
 }
 
 /** The project's invoice dates from `from` to `to`, on the forecast's calendar. */
