@@ -361,10 +361,10 @@ export async function reconcileReport(
 }
 
 /**
- * The cutoff from which the recorded runs no longer match Xero: the earliest
- * of a run whose invoice no longer bills time (voided or deleted) or whose
- * sent time has changed, and the time it is now. Null when every run still
- * matches.
+ * The instant from which the recorded runs no longer match Xero: over every
+ * run whose invoice no longer bills time (voided or deleted) or whose sent
+ * time has changed, the earliest of its cutoff and its invoice's sent time.
+ * Null when every run still matches.
  */
 function driftFrom(l: Loaded): number | null {
   const sentAt = new Map(l.results.map((r) => [r.invoiceId, r.sentAt]))
