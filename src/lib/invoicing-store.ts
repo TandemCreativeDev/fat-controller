@@ -67,8 +67,11 @@ export type InvoicingPage = {
 export function reasonText(row: Pick<ReconcileRow, "reason" | "figure">) {
   const reason = row.reason
   if (!reason) return null
-  if (reason === "days differ" && row.figure)
-    return `Invoiced ${Number(row.figure.invoiced)} days but ${Number(row.figure.tracked)} were tracked.`
+  if (reason === "days differ" && row.figure) {
+    const invoiced = Number(row.figure.invoiced)
+    const tracked = Number(row.figure.tracked)
+    return `Invoiced ${invoiced} ${invoiced === 1 ? "day" : "days"} but ${tracked} ${tracked === 1 ? "was" : "were"} tracked.`
+  }
   if (reason === "no entries in the window")
     return "No time was tracked between the previous invoice and this one."
   const item = /^item is not a day-rate item: (.+)$/.exec(reason)?.[1]
@@ -119,6 +122,7 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
         source: invoiceRun.source,
         status: invoiceRun.status,
         error: invoiceRun.error,
+        tagTemplate: project.invoiceTagTemplate,
         untagged: sql<number>`(select count(*)::int from invoice_run_entry e where e.run_id = ${invoiceRun.id} and e.tag_status <> 'tagged')`,
       })
       .from(invoiceRun)
@@ -143,11 +147,12 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
   return {
     today,
     projects: previews,
-    runs: runs.map(({ untagged, createdAt, ...r }) => ({
+    runs: runs.map(({ untagged, createdAt, tagTemplate, ...r }) => ({
       ...r,
       createdAt: createdAt.toISOString(),
-      // Only a created draft can be tagged; a reconciled run records an invoice made before the app.
+      // Only a created draft of a project that tags can be tagged; a reconciled run records an invoice made before the app.
       untaggedEntries:
+        tagTemplate !== "" &&
         r.source !== "reconciled" &&
         (r.status === "created" || r.status === "tagged")
           ? untagged
