@@ -12,7 +12,7 @@ import {
 } from "vitest"
 
 import { db, pool } from "@/db"
-import { invoiceRun, project } from "@/db/schema"
+import { invoiceRun, project, solidtimeTimeEntry } from "@/db/schema"
 import { env } from "@/env"
 import { addDays, londonDate } from "@/lib/forecast"
 import { resetThrottle } from "@/lib/xero/client"
@@ -44,6 +44,7 @@ type Result = {
     outcome: "created" | "skipped" | "failed"
     reason?: string
     invoiceNumber?: string
+    warnings?: string[]
   }[]
 }
 
@@ -221,6 +222,36 @@ describe("GET /api/cron/invoices: who is invoiced", () => {
     expect(outcome(body, "99-203")).toMatchObject({
       outcome: "created",
       invoiceNumber: "99-203-I01",
+    })
+  })
+  it("still invoices a project with a timer running, and says whose", async () => {
+    await clock(new Date().toISOString())
+    const today = londonDate(NOW())
+    const { entryId } = await addProject({
+      code: "99-204",
+      name: "Running",
+      anchor: today,
+      entryStart: yesterdayAt(9, today),
+    })
+    const [entry] = await db
+      .select()
+      .from(solidtimeTimeEntry)
+      .where(eq(solidtimeTimeEntry.id, entryId))
+    await db.insert(solidtimeTimeEntry).values({
+      ...entry,
+      id: randomUUID(),
+      start: yesterdayAt(13, today),
+      end: null,
+      durationSeconds: 0,
+    })
+
+    const { status, body } = await run()
+
+    expect(status).toBe(200)
+    expect(outcome(body, "99-204")).toMatchObject({
+      outcome: "created",
+      invoiceNumber: "99-204-I01",
+      warnings: [expect.stringContaining("Alice Example")],
     })
   })
 })
