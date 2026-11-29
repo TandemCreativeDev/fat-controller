@@ -81,10 +81,7 @@ export function reasonText(row: Pick<ReconcileRow, "reason" | "figure">) {
   return reason
 }
 
-const toPastInvoice = ({
-  entryIds: _ids,
-  ...r
-}: ReconcileRow): PastInvoice => ({
+const toPastInvoice = (r: ReconcileRow): PastInvoice => ({
   invoiceId: r.invoiceId,
   number: r.number,
   invoiceDate: r.invoiceDate,
@@ -149,8 +146,12 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
     runs: runs.map(({ untagged, createdAt, ...r }) => ({
       ...r,
       createdAt: createdAt.toISOString(),
-      // A reconciled run records an invoice made before the app: nothing to tag.
-      untaggedEntries: r.source === "reconciled" ? 0 : untagged,
+      // Only a created draft can be tagged; a reconciled run records an invoice made before the app.
+      untaggedEntries:
+        r.source !== "reconciled" &&
+        (r.status === "created" || r.status === "tagged")
+          ? untagged
+          : 0,
     })),
     pastInvoices: report.map((p) => ({
       projectId: p.projectId,
