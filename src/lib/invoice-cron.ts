@@ -1,6 +1,6 @@
 import "server-only"
 
-import { asc, eq, gte } from "drizzle-orm"
+import { and, asc, eq, gte, ne } from "drizzle-orm"
 
 import { db } from "@/db"
 import { invoiceRun, project } from "@/db/schema"
@@ -59,13 +59,17 @@ export async function runInvoiceCron(now = new Date()): Promise<{
       .where(eq(project.kind, "client"))
       .orderBy(asc(project.code), asc(project.name)),
     db
-      .select({ projectId: invoiceRun.projectId, at: invoiceRun.createdAt })
+      .select({ projectId: invoiceRun.projectId })
       .from(invoiceRun)
-      .where(gte(invoiceRun.createdAt, new Date(startOfToday.getTime() - 1))),
+      // A reconciled run records a past Xero invoice the sync matched, not today's invoice.
+      .where(
+        and(
+          gte(invoiceRun.createdAt, startOfToday),
+          ne(invoiceRun.source, "reconciled")
+        )
+      ),
   ])
-  const hasRunToday = new Set(
-    todaysRuns.filter((r) => londonDate(r.at) === today).map((r) => r.projectId)
-  )
+  const hasRunToday = new Set(todaysRuns.map((r) => r.projectId))
 
   const results: CronOutcome[] = []
   for (const p of projects) {
