@@ -1,10 +1,9 @@
+import { randomUUID } from "node:crypto"
 import { readdirSync } from "node:fs"
 import { join, relative, sep } from "node:path"
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
-import { randomUUID } from "node:crypto"
-
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { db } from "@/db"
@@ -226,18 +225,23 @@ describe("MCP parity with the app", () => {
     )
 
     it("is checked against real output, not empty lists", () => {
-      for (const [tool, path] of [
-        ["get_forecast", "months"],
-        ["get_forecast", "invoices"],
-        ["get_forecast", "timeline"],
-        ["get_forecast", "invoicePayments"],
-        ["get_set_asides", "years"],
-        ["get_set_asides", "years.invoices"],
-        ["get_invoicing", ""],
+      // The seed has no contractor bills, reserve withdrawals, earlier bank
+      // months, unmatched payments, costs or payroll; the typecheck and the
+      // live check cover these.
+      const emptyInSeed = new Set([
+        "get_forecast bills",
+        "get_forecast reserveWithdrawals",
+        "get_forecast cashHistory",
+        "get_forecast unlinkedPayments",
+        "get_pnl costsByAccount",
+        "get_staff_pay staff",
       ])
+      for (const s of NESTED.filter(
+        (s) => !emptyInSeed.has(`${s.tool} ${s.path}`)
+      ))
         expect(
-          objectsAt(results.get(tool), path).length,
-          `${tool} ${path}`
+          objectsAt(results.get(s.tool), s.path).length,
+          `${s.tool} ${s.path}`
         ).toBeGreaterThan(0)
     })
   })
