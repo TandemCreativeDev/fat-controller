@@ -33,6 +33,16 @@ describe("isInvoiceDay", () => {
     expect(isInvoiceDay(p, "2026-07-13")).toBe(false)
   })
 
+  it("moves the last invoice date past a skipped one, as the forecast does", () => {
+    const p = {
+      ...base,
+      endDate: "2026-06-20",
+      skippedInvoiceDates: ["2026-06-29"],
+    }
+    expect(isInvoiceDay(p, "2026-07-13")).toBe(true)
+    expect(isInvoiceDay(p, "2026-07-27")).toBe(false)
+  })
+
   it("is false with no anchor", () => {
     expect(
       isInvoiceDay({ ...base, invoiceAnchorDate: null }, "2026-06-01")
