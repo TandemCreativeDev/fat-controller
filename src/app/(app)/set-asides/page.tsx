@@ -53,6 +53,17 @@ export default async function SetAsidesPage() {
         </Link>{" "}
         for what each year owes.
       </p>
+      {data.years.some((y) => y.invoices.some((i) => i.basis === "dates")) && (
+        <p className="max-w-2xl text-sm text-muted-foreground">
+          Invoices marked &ldquo;Worked out by dates&rdquo; have no record of
+          the time entries they billed, so their days and contractor cost come
+          from the dates between invoices. See{" "}
+          <Link href="/invoices" className="underline underline-offset-4">
+            Past invoices
+          </Link>{" "}
+          to match them.
+        </p>
+      )}
       {data.years.length === 0 && (
         <p className="text-sm text-muted-foreground">No paid invoices yet.</p>
       )}

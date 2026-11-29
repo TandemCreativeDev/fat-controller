@@ -13,6 +13,8 @@ import {
   forecastOverride,
   forecastSnapshot,
   holdBack,
+  invoiceRun,
+  invoiceRunEntry,
   reserveRepayment,
   reserveCorrection,
   invoiceExpectation,
@@ -294,6 +296,8 @@ export async function loadForecastInput(
     payRates,
     entries,
     invoices,
+    ledgerRuns,
+    ledgerEntries,
     overrides,
     cash,
     history,
@@ -327,6 +331,29 @@ export async function loadForecastInput(
       })
       .from(solidtimeTimeEntry),
     db.select().from(vForecastSalesInvoice),
+    db
+      .select({
+        id: invoiceRun.id,
+        projectId: invoiceRun.projectId,
+        invoiceId: invoiceRun.xeroInvoiceId,
+        cutoffAt: invoiceRun.cutoffAt,
+      })
+      .from(invoiceRun)
+      .where(inArray(invoiceRun.status, ["created", "tagged"])),
+    db
+      .select({
+        runId: invoiceRunEntry.runId,
+        timeEntryId: invoiceRunEntry.timeEntryId,
+        seconds: invoiceRunEntry.durationSeconds,
+        userId: solidtimeTimeEntry.userId,
+      })
+      .from(invoiceRunEntry)
+      .innerJoin(invoiceRun, eq(invoiceRun.id, invoiceRunEntry.runId))
+      .leftJoin(
+        solidtimeTimeEntry,
+        eq(solidtimeTimeEntry.id, invoiceRunEntry.timeEntryId)
+      )
+      .where(inArray(invoiceRun.status, ["created", "tagged"])),
     db.select().from(forecastOverride),
     loadCashLines(settings, since),
     loadCashLines(settings, paymentsSince),
@@ -429,6 +456,7 @@ export async function loadForecastInput(
       userId: e.userId,
       projectId: e.projectId,
       date: londonDate(e.start),
+      start: e.start.toISOString(),
       seconds: e.seconds,
       billable: e.billable,
       running: e.end === null,
@@ -444,6 +472,24 @@ export async function loadForecastInput(
       total: i.total,
       outstanding: i.outstandingGbp,
     })),
+    ledger: ledgerRuns.flatMap((r) =>
+      r.invoiceId
+        ? [
+            {
+              invoiceId: r.invoiceId,
+              projectId: r.projectId,
+              cutoffAt: r.cutoffAt.toISOString(),
+              entries: ledgerEntries
+                .filter((e) => e.runId === r.id)
+                .map((e) => ({
+                  timeEntryId: e.timeEntryId,
+                  seconds: e.seconds,
+                  userId: e.userId,
+                })),
+            },
+          ]
+        : []
+    ),
     overrides: overrides.map((o) => ({
       projectId: o.projectId,
       periodEnd: o.periodEnd,

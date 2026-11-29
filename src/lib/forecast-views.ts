@@ -7,6 +7,7 @@ import {
   timelineMonths,
   type BillPlan,
   type ForecastResult,
+  type InvoiceBasis,
   type Source,
   type TimelineCategory,
   type TimelineRow,
@@ -790,6 +791,8 @@ export type PaidInvoice = {
   partPaid: boolean
   /** Raised after tracking began, yet no tracked time matched it, so no contractor cost. */
   noCostMatched: boolean
+  /** Whether its days and cost come from the ledger or from dates; null with no project. */
+  basis: InvoiceBasis | null
 }
 
 export type PaidYear = {
@@ -850,6 +853,7 @@ export function paidView(result: Ready, ctPaidYears: string[]): PaidView {
         setAside: money(new D(inv.setAside).times(share)),
         partPaid: p.amount.lt(total),
         noCostMatched: !inv.linked && inv.invoiceDate >= result.trackingFrom,
+        basis: inv.basis,
       },
     ]
   })

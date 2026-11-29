@@ -176,10 +176,30 @@ export type TimeEntryInput = {
   projectId: string | null
   /** London date of the entry's start. */
   date: string
+  /** The instant it started, to place it against a ledger cutoff. */
+  start: string
   seconds: number
   billable: boolean
   /** A running timer has no end time. */
   running: boolean
+}
+
+/** A time entry an invoice billed, as the ledger recorded it. */
+export type LedgerEntryInput = {
+  timeEntryId: string
+  /** The duration billed, which stays even if Solidtime later drops the entry. */
+  seconds: number
+  /** The Solidtime user; null once the entry is gone from Solidtime. */
+  userId: string | null
+}
+
+/** One created invoice's run in the ledger. */
+export type LedgerRunInput = {
+  invoiceId: string
+  projectId: string
+  /** The instant up to which the project's time was billed. */
+  cutoffAt: string
+  entries: LedgerEntryInput[]
 }
 
 export type SalesInvoiceInput = {
@@ -443,6 +463,12 @@ export type Source = "actual" | "tracked" | "forecast" | "override" | "manual"
 
 export type InvoiceStatus = "raised" | "forecast" | "late" | "missed"
 
+/**
+ * Where a raised invoice's days come from: the entries the ledger says it
+ * billed, or the dates since the invoice before it. Null when it has none.
+ */
+export type InvoiceBasis = "ledger" | "dates"
+
 export type BuiltInvoice = {
   key: string
   projectId: string | null
@@ -460,6 +486,8 @@ export type BuiltInvoice = {
   forecastDays: string
   /** Days after any override. */
   totalDays: string
+  /** Set on an invoice raised for a project; null on any other. */
+  basis: InvoiceBasis | null
   amount: string
   contractorCost: string
   setAside: string
@@ -599,6 +627,8 @@ export type ForecastWarning = {
     | "contractor_paid_no_bill"
     | "bill_unmatched"
     | "invoice_missed"
+    | "invoice_no_ledger"
+    | "ledger_entry_missing"
     | "check_coding"
   message: string
 }
@@ -614,6 +644,8 @@ export type ForecastInput = {
   payRates: PayRateInput[]
   entries: TimeEntryInput[]
   invoices: SalesInvoiceInput[]
+  /** Runs with a created invoice, each with the entries it billed. */
+  ledger: LedgerRunInput[]
   overrides: OverrideInput[]
   /** Classified lines from at least three complete months before this one. */
   cash: CashLine[]
@@ -823,6 +855,8 @@ type Built = BuiltInvoice & {
   /** VAT on a forecast invoice, once registered. */
   forecastVat: Dec
   dueDateRaw: string
+  /** Seconds the ledger billed on entries Solidtime no longer holds. */
+  ledgerMissingSeconds?: number
 }
 
 function rateFor(
@@ -851,6 +885,95 @@ function eachDate(from: string, to: string): string[] {
   return out
 }
 
+
+const SECONDS_PER_HOUR = 3600
+
+/** Each Solidtime user's person ID; someone with no person row keeps a key of their own. */
+function personKeyOf(input: ForecastInput) {
+  const byUser = new Map(
+    input.people
+      .filter((p) => p.solidtimeUserId)
+      .map((p) => [p.solidtimeUserId!, p.id])
+  )
+  return (userId: string) => byUser.get(userId) ?? `user:${userId}`
+}
+
+/** Seconds into days per person, and the contractor cost of them on a project. */
+function costOfSeconds(
+  input: ForecastInput,
+  projectId: string,
+  secondsByPerson: Map<string, number>
+): { tracked: Dec; cost: Dec } {
+  const perDay = new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
+  let tracked = ZERO
+  let cost = ZERO
+  for (const [person, seconds] of secondsByPerson) {
+    const days = new D(seconds).div(perDay)
+    tracked = tracked.plus(days)
+    if (isContractor(input, person))
+      cost = cost.plus(days.times(rateFor(input, person, projectId) ?? ZERO))
+  }
+  return { tracked, cost: penny(cost) }
+}
+
+/** What a run's entries billed: its days and contractor cost, and time Solidtime has lost. */
+function ledgerFigures(
+  input: ForecastInput,
+  projectId: string,
+  run: LedgerRunInput
+) {
+  const personKey = personKeyOf(input)
+  const secondsByPerson = new Map<string, number>()
+  let missing = 0
+  for (const e of run.entries) {
+    if (e.userId === null) {
+      missing += e.seconds
+      continue
+    }
+    const key = personKey(e.userId)
+    secondsByPerson.set(key, (secondsByPerson.get(key) ?? 0) + e.seconds)
+  }
+  const known = costOfSeconds(input, projectId, secondsByPerson)
+  const lost = new D(missing).div(
+    new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
+  )
+  return {
+    tracked: known.tracked.plus(lost),
+    cost: known.cost,
+    missingSeconds: missing,
+  }
+}
+
+/** Days per person from finished entries that started after the cutoff and no invoice billed. */
+function unbilledDays(
+  input: ForecastInput,
+  project: ProjectInput,
+  cutoff: Date,
+  to: string
+): Map<string, Dec> {
+  const personKey = personKeyOf(input)
+  const billed = new Set(
+    input.ledger.flatMap((r) => r.entries.map((e) => e.timeEntryId))
+  )
+  const perDay = new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
+  const out = new Map<string, Dec>()
+  for (const e of input.entries) {
+    if (
+      e.running ||
+      e.seconds <= 0 ||
+      e.date > to ||
+      new Date(e.start) <= cutoff ||
+      !e.projectId ||
+      !project.solidtimeProjectIds.includes(e.projectId) ||
+      billed.has(e.id)
+    )
+      continue
+    const key = personKey(e.userId)
+    out.set(key, (out.get(key) ?? ZERO).plus(new D(e.seconds).div(perDay)))
+  }
+  return out
+}
+
 /** Section A: every invoice, real and forecast, with its contractor cost and set-aside. */
 function buildInvoices(
   input: ForecastInput,
@@ -865,6 +988,7 @@ function buildInvoices(
   const setAsideFor = (amount: Dec, cost: Dec) =>
     D.max(penny(rate.times(amount.minus(cost))), ZERO)
 
+  const runByInvoice = new Map(input.ledger.map((r) => [r.invoiceId, r]))
   const claimed = new Set<string>()
   const paidInForecast = new Set(
     input.cash
@@ -917,8 +1041,16 @@ function buildInvoices(
           )
       }
       cost = penny(cost)
+      const run = runByInvoice.get(inv.invoiceId)
+      const billed = run ? ledgerFigures(input, project.id, run) : null
+      if (billed) {
+        tracked = billed.tracked
+        cost = billed.cost
+      }
       const amount = new D(inv.subTotal)
       out.push({
+        ledgerMissingSeconds: billed?.missingSeconds,
+        basis: billed ? "ledger" : "dates",
         key: inv.invoiceId,
         projectId: project.id,
         projectName: project.name,
@@ -957,6 +1089,15 @@ function buildInvoices(
     if (!project.active || !project.chargeRateGbp) continue
     const chargeRate = new D(project.chargeRateGbp)
     const latestReal = real.at(-1)?.invoiceDate ?? null
+    // The next invoice picks up where the ledger stopped, unless a raised invoice
+    // came after the last run and has none of its own.
+    const runs = input.ledger.filter((r) => r.projectId === project.id)
+    const lastRaised = real.at(-1)
+    const cutoff =
+      runs.length > 0 && (!lastRaised || runByInvoice.has(lastRaised.invoiceId))
+        ? new Date(Math.max(...runs.map((r) => new Date(r.cutoffAt).getTime())))
+        : null
+    let ledgerStarted = false
 
     let lastDate: string | null = null
     const cycleDates = invoiceDates(project, settings.startDate, windowEnd)
@@ -988,19 +1129,39 @@ function buildInvoices(
       }
 
       const after: string = lastDate ? addDays(lastDate, 1) : settings.startDate
-      const start = after > settings.startDate ? after : settings.startDate
+      const fromLedger =
+        cutoff !== null &&
+        !ledgerStarted &&
+        (latestReal === null || date > latestReal)
+      if (fromLedger) ledgerStarted = true
+      const cutoffDay = cutoff ? londonDate(cutoff) : null
+      const start = fromLedger
+        ? cutoffDay! < date
+          ? cutoffDay!
+          : date
+        : after > settings.startDate
+          ? after
+          : settings.startDate
       const days = eachDate(start, date)
+      const ledgerDays = fromLedger
+        ? unbilledDays(input, project, cutoff!, date)
+        : null
 
       let tracked = ZERO
       let forecast = ZERO
       const byPerson = new Map<string, { tracked: Dec; forecast: Dec }>()
-      for (const person of book.personsOn(project.id)) {
-        let personTracked = ZERO
+      const persons = new Set([
+        ...book.personsOn(project.id),
+        ...(ledgerDays?.keys() ?? []),
+      ])
+      for (const person of persons) {
+        let personTracked = ledgerDays?.get(person) ?? ZERO
         let personForecast = ZERO
         for (const d of days) {
-          personTracked = personTracked.plus(
-            book.trackedOn(project.id, person, d)
-          )
+          if (!ledgerDays)
+            personTracked = personTracked.plus(
+              book.trackedOn(project.id, person, d)
+            )
           personForecast = personForecast.plus(
             book.forecastOn(project.id, person, d)
           )
@@ -1095,6 +1256,7 @@ function buildInvoices(
         trackedDays: tracked.toFixed(4),
         forecastDays: forecast.toFixed(4),
         totalDays: total.toFixed(4),
+        basis: null,
         amount: money(amount),
         contractorCost: money(cost),
         setAside: money(setAsideFor(amount, cost)),
@@ -1146,6 +1308,7 @@ function buildInvoices(
       periodStart: inv.invoiceDate,
       periodEnd: inv.invoiceDate,
       trackedDays: "0.0000",
+      basis: null,
       forecastDays: "0.0000",
       totalDays: "0.0000",
       amount: money(amount),
@@ -1192,6 +1355,7 @@ function buildInvoices(
       periodStart: c.landsOn,
       periodEnd: c.landsOn,
       trackedDays: "0.0000",
+      basis: null,
       forecastDays: "0.0000",
       totalDays: "0.0000",
       amount: money(amount),
@@ -1255,6 +1419,7 @@ function missed(
     trackedDays: tracked.toFixed(4),
     forecastDays: forecast.toFixed(4),
     totalDays: tracked.plus(forecast).toFixed(4),
+    basis: null,
     amount: "0.00",
     contractorCost: "0.00",
     setAside: "0.00",
@@ -2709,12 +2874,14 @@ function stripBuilt(b: Built): BuiltInvoice {
     forecastFactor: _ff,
     forecastVat: _v,
     dueDateRaw: _d,
+    ledgerMissingSeconds: _m,
     ...rest
   } = b
   void _f
   void _ff
   void _v
   void _d
+  void _m
   return rest
 }
 
@@ -2809,6 +2976,23 @@ function buildWarnings(
         message: `No invoice raised for ${inv.projectName} on ${inv.invoiceDate}.`,
       })
 
+  for (const inv of invoices) {
+    if (inv.basis === "dates" && inv.invoiceDate >= settings.startDate) {
+      const paid =
+        new D(inv.outstanding).lte(0) || unlinkedIds.has(inv.invoiceId)
+      if (paid)
+        warnings.push({
+          kind: "invoice_no_ledger",
+          message: `Paid invoice ${inv.invoiceNumber ?? "with no number"} has no ledger run, so its days and contractor cost are worked out by dates.`,
+        })
+    }
+    if (inv.ledgerMissingSeconds)
+      warnings.push({
+        kind: "ledger_entry_missing",
+        message: `Invoice ${inv.invoiceNumber ?? "with no number"} billed ${new D(inv.ledgerMissingSeconds).div(SECONDS_PER_HOUR).toFixed(2)} hours no longer in Solidtime: they count towards its days, not its contractor cost.`,
+      })
+  }
+
   for (const l of runningCostsToCheck(
     input.cash.filter((c) => c.date >= first && c.date <= today)
   ))
@@ -2893,6 +3077,7 @@ export type MoneyInRow = {
   forecastDays: string
   /** Days after any override. */
   totalDays: string
+  basis: InvoiceBasis | null
   amount: string
   contractorCost: string
   landsOn: string
@@ -2962,6 +3147,7 @@ export function moneyInTable(
         trackedDays: inv.trackedDays,
         forecastDays: inv.forecastDays,
         totalDays: inv.totalDays,
+        basis: inv.basis,
         amount: m?.amount ?? "0.00",
         contractorCost: inv.contractorCost,
         // A left-out invoice keeps its place, at the date it would have landed.
