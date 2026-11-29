@@ -247,9 +247,11 @@ describe("get_forecast", () => {
         totalGbp: "400.00",
       })
       .returning({ id: invoiceRun.id })
-    await db
-      .insert(invoiceRunEntry)
-      .values({ runId: run.id, timeEntryId: entryId, durationSeconds: 8 * 3600 })
+    await db.insert(invoiceRunEntry).values({
+      runId: run.id,
+      timeEntryId: entryId,
+      durationSeconds: 8 * 3600,
+    })
 
     const client = new McpClient({ name: "forecast", version: "1" })
     const [a, b] = InMemoryTransport.createLinkedPair()
