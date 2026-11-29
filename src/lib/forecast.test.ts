@@ -3519,15 +3519,15 @@ describe("days and cost from the ledger", () => {
       trackedDays: "1.2000",
       contractorCost: "300.00",
     })
-    expect(
-      r.warnings.filter((w) => w.kind === "ledger_entry_missing")
-    ).toEqual([
-      {
-        kind: "ledger_entry_missing",
-        message:
-          "Invoice AAA-I2 billed 1.50 hours no longer in Solidtime: they count towards its days, not its contractor cost.",
-      },
-    ])
+    expect(r.warnings.filter((w) => w.kind === "ledger_entry_missing")).toEqual(
+      [
+        {
+          kind: "ledger_entry_missing",
+          message:
+            "Invoice AAA-I2 billed 1.50 hours no longer in Solidtime: they count towards its days, not its contractor cost.",
+        },
+      ]
+    )
   })
 
   it("warns about a paid invoice with no run, naming it", () => {
@@ -3572,5 +3572,35 @@ describe("days and cost from the ledger", () => {
     expect(next.trackedDays).toBe("1.0000")
     expect(next.periodStart).toBe("2026-05-29")
     expect(next.basis).toBeNull()
+  })
+
+  it("starts from the cutoff on the first invoice still to come, past a missed one", () => {
+    const logged = entry("u-c1", "st-a", "2026-05-29", 7.5, {
+      start: "2026-05-29T14:00:00.000Z",
+    })
+    const r = run(
+      base({
+        today: "2026-06-18",
+        lastXeroSync: "2026-06-18",
+        entries: [late, logged],
+        invoices: [raised("inv1", "AAA-I2", "2026-05-29")],
+        ledger: [
+          {
+            invoiceId: "inv1",
+            projectId: "pa",
+            cutoffAt: "2026-05-29T10:00:00.000Z",
+            entries: [billedBy(late)],
+          },
+        ],
+      })
+    )
+    const on = (date: string) =>
+      r.invoices.find((i) => i.projectId === "pa" && i.invoiceDate === date)!
+    expect(on("2026-06-12").status).toBe("missed")
+    expect(on("2026-06-26")).toMatchObject({
+      status: "forecast",
+      trackedDays: "1.0000",
+      periodStart: "2026-05-29",
+    })
   })
 })

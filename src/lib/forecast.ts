@@ -885,7 +885,6 @@ function eachDate(from: string, to: string): string[] {
   return out
 }
 
-
 const SECONDS_PER_HOUR = 3600
 
 /** Each Solidtime user's person ID; someone with no person row keeps a key of their own. */
@@ -1132,6 +1131,7 @@ function buildInvoices(
       const fromLedger =
         cutoff !== null &&
         !ledgerStarted &&
+        status !== "missed" &&
         (latestReal === null || date > latestReal)
       if (fromLedger) ledgerStarted = true
       const cutoffDay = cutoff ? londonDate(cutoff) : null
