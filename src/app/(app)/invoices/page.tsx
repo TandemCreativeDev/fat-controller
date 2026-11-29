@@ -56,6 +56,7 @@ function Figure({ label, value }: { label: string; value: string }) {
 function ProjectCard({ item }: { item: InvoicingProject }) {
   const p = item.preview
   const blocked = p.problems.length > 0
+  const allTime = new Date(p.window.from).getTime() === 0
   return (
     <Card>
       <CardContent className="flex flex-col gap-4">
@@ -141,7 +142,9 @@ function ProjectCard({ item }: { item: InvoicingProject }) {
           />
         </dl>
         <p className="text-xs text-muted-foreground">
-          Time from {formatAsOf(new Date(p.window.from))} to{" "}
+          {allTime
+            ? "All time up to "
+            : `Time from ${formatAsOf(new Date(p.window.from))} to `}
           {formatAsOf(new Date(p.window.to))}, {p.entryCount}{" "}
           {p.entryCount === 1 ? "entry" : "entries"}.
         </p>
@@ -224,6 +227,7 @@ function ResolveForm({ invoice }: { invoice: PastInvoice }) {
       <input type="hidden" name="invoiceId" value={invoice.invoiceId} />
       <div className="grid gap-2 sm:grid-cols-3">
         <SelectField
+          id={`kind-${invoice.invoiceId}`}
           name="kind"
           label="It billed"
           defaultValue="window"
@@ -233,8 +237,18 @@ function ResolveForm({ invoice }: { invoice: PastInvoice }) {
             { value: "skip", label: "No tracked time" },
           ]}
         />
-        <Field name="from" label="From" type="date" />
-        <Field name="to" label="To" type="date" />
+        <Field
+          id={`from-${invoice.invoiceId}`}
+          name="from"
+          label="From"
+          type="date"
+        />
+        <Field
+          id={`to-${invoice.invoiceId}`}
+          name="to"
+          label="To"
+          type="date"
+        />
       </div>
     </ActionForm>
   )
