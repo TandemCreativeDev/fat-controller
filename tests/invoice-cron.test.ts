@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto"
+
 import { eq } from "drizzle-orm"
 import {
   afterAll,
@@ -153,6 +155,34 @@ describe("GET /api/cron/invoices: who is invoiced", () => {
       reason: expect.stringContaining("already made today"),
     })
     expect(await db.select().from(invoiceRun)).toHaveLength(1)
+  })
+
+  it("still invoices a project whose past invoice the morning sync matched today", async () => {
+    await clock(new Date().toISOString())
+    const today = londonDate(NOW())
+    const entryStart = yesterdayAt(9, today)
+    const { projectId } = await addProject({
+      code: "99-111",
+      name: "Matched",
+      anchor: today,
+      entryStart,
+    })
+    const before = new Date(entryStart.getTime() - 7 * 86_400_000)
+    await db.insert(invoiceRun).values({
+      projectId,
+      windowFrom: new Date(before.getTime() - 86_400_000),
+      windowTo: before,
+      cutoffAt: before,
+      status: "created",
+      source: "reconciled",
+      xeroInvoiceId: randomUUID(),
+      totalGbp: "0.00",
+    })
+
+    const { body } = await run()
+
+    expect(outcome(body, "99-111")).toMatchObject({ outcome: "created" })
+    expect(xeroPosts()).toHaveLength(1)
   })
 
   it("carries on past a blocked project and a rejected create, and answers 500", async () => {
