@@ -191,7 +191,19 @@ function RunsTable({ runs }: { runs: InvoicingRun[] }) {
               {formatPence(r.totalGbp)}
             </TableCell>
             <TableCell>{SOURCE[r.source]}</TableCell>
-            <TableCell>{STATUS[r.status]}</TableCell>
+            <TableCell className="whitespace-normal">
+              {STATUS[r.status]}
+              {r.runningTimers.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Left out a running timer:{" "}
+                  {r.runningTimers
+                    .map(
+                      (t) => `${t.name} since ${formatAsOf(new Date(t.since))}`
+                    )
+                    .join(", ")}
+                </p>
+              )}
+            </TableCell>
             <TableCell className="max-w-64 whitespace-normal text-destructive">
               {r.error}
             </TableCell>
