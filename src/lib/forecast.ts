@@ -1141,10 +1141,13 @@ function buildInvoices(
         status !== "missed" &&
         (latestReal === null || date > latestReal)
       if (fromLedger) ledgerStarted = true
-      const cutoffDay = cutoff ? londonDate(cutoff) : null
+      // The first London day with time the cutoff left unbilled.
+      const afterCutoff = cutoff
+        ? londonDate(new Date(cutoff.getTime() + 1))
+        : null
       const start = fromLedger
-        ? cutoffDay! < date
-          ? cutoffDay!
+        ? afterCutoff! < date
+          ? afterCutoff!
           : date
         : after > settings.startDate
           ? after

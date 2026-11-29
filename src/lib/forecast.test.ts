@@ -3583,6 +3583,29 @@ describe("days and cost from the ledger", () => {
     })
   })
 
+  it("starts the next invoice's period the day after an end-of-day cutoff", () => {
+    const logged = entry("u-c1", "st-a", "2026-05-30", 7.5)
+    const r = run(
+      base({
+        entries: [late, logged],
+        invoices: [raised("inv1", "AAA-I2", "2026-05-29")],
+        ledger: [
+          {
+            invoiceId: "inv1",
+            projectId: "pa",
+            cutoffAt: "2026-05-29T22:59:59.999Z",
+            entries: [billedBy(late)],
+          },
+        ],
+      })
+    )
+    const next = r.invoices.find(
+      (i) => i.status === "forecast" && i.projectId === "pa"
+    )!
+    expect(next.trackedDays).toBe("1.0000")
+    expect(next.periodStart).toBe("2026-05-30")
+  })
+
   it("starts the next invoice from the ledger's cutoff", () => {
     const logged = entry("u-c1", "st-a", "2026-05-29", 7.5, {
       start: "2026-05-29T14:00:00.000Z",
