@@ -466,17 +466,20 @@ const historySchema = z.looseObject({
 /**
  * When an invoice was last sent: the latest "Invoice Sent" that no later
  * "Invoice Unsent" reverses, or null if it was never sent. Records are matched
- * on `Changes`, never on `Details`.
+ * on `Changes`, never on `Details`, ignoring case: marking an invoice as sent
+ * in Xero records "Invoice sent".
  */
 export function sentAtFromHistory(body: unknown): Date | null {
   const events = historySchema
     .parse(body)
-    .HistoryRecords.filter(
-      (r) => r.Changes === "Invoice Sent" || r.Changes === "Invoice Unsent"
-    )
+    .HistoryRecords.map((r) => ({
+      change: r.Changes?.toLowerCase(),
+      at: r.DateUTC,
+    }))
+    .filter((r) => r.change === "invoice sent" || r.change === "invoice unsent")
     .map((r) => ({
-      sent: r.Changes === "Invoice Sent",
-      at: parseXeroTimestamp(r.DateUTC),
+      sent: r.change === "invoice sent",
+      at: parseXeroTimestamp(r.at),
     }))
     .sort((a, b) => a.at.getTime() - b.at.getTime())
   let sentAt: Date | null = null
