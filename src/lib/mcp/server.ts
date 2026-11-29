@@ -16,6 +16,7 @@ import { buildForecastPack } from "@/lib/forecast-pack"
 import { billCardKind } from "@/lib/forecast-views"
 import { getForecastPackInput, getForecastPage } from "@/lib/forecast-store"
 import { moneyField } from "@/lib/form"
+import { getInvoicing } from "@/lib/invoicing-store"
 import { getPeriod } from "@/lib/period-store"
 import { getCostsByAccount, getPnlMonthly } from "@/lib/pnl-store"
 import { getSettings } from "@/lib/settings-store"
@@ -461,6 +462,13 @@ export function createServer(caller: Caller): McpServer {
       if (!input) throw new ToolError("The forecast isn't set up yet.")
       return { text: asText(buildForecastPack(input), PACK_BYTES) }
     }
+  )
+
+  tool(
+    "get_invoicing",
+    "What the Invoices page shows: each active client project's next invoice date and invoice preview (lines, days, totals, the Solidtime total and the difference, number, due date, warnings and what blocks it), the past invoice runs, and every past Xero invoice under a project code with how it reconciled (matched, skipped, flagged or resolved, invoiced days against tracked days). Read-only: invoices are created as drafts by the daily cron or by a director.",
+    {},
+    async () => json(await getInvoicing(), PACK_BYTES)
   )
 
   // ---------------------------------------------------------------- write
