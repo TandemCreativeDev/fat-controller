@@ -33,7 +33,7 @@ vi.hoisted(() => {
 
 const { previewInvoice } = await import("@/lib/invoice-store")
 const { releaseDeletedInvoices } = await import("@/lib/invoice-release")
-const { untagReleasedRun } = await import("@/lib/solidtime/tags")
+const { retagRun, untagReleasedRun } = await import("@/lib/solidtime/tags")
 
 const id = (kind: number, n: number) =>
   `dddddddd-${String(kind).padStart(4, "0")}-4000-8000-${String(n).padStart(12, "0")}`
@@ -49,12 +49,13 @@ let otherProjectId: string
 let patchFailures = 0
 let patched: { ids: string[]; tags: string[] }[] = []
 let entryTags = new Map<string, string[]>()
+let solidtimeTags = [TAG]
 
 const stubFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
   const url = new URL(String(input))
   const method = init?.method ?? "GET"
   if (url.pathname.endsWith("/tags"))
-    return Response.json({ data: [TAG], meta: { last_page: 1 } })
+    return Response.json({ data: solidtimeTags, meta: { last_page: 1 } })
   if (url.pathname.endsWith("/time-entries")) {
     if (method === "PATCH") {
       if (patchFailures > 0) {
@@ -106,6 +107,8 @@ async function addRun(o: {
   source?: "manual" | "scheduled" | "reconciled"
   status?: "created" | "tagged"
   forProject?: string
+  /** Leave the entries for retagRun to tag. */
+  untagged?: boolean
 }) {
   const runId = randomUUID()
   const invoiceId = randomUUID()
@@ -135,10 +138,11 @@ async function addRun(o: {
         runId,
         timeEntryId,
         durationSeconds: HOUR,
-        tagStatus: "tagged" as const,
+        tagStatus: o.untagged ? ("untagged" as const) : ("tagged" as const),
       }))
     )
-  for (const entryId of o.entryIds) entryTags.set(entryId, [TAG.id, "keep"])
+  for (const entryId of o.entryIds)
+    entryTags.set(entryId, o.untagged ? ["keep"] : [TAG.id, "keep"])
   return { runId, invoiceId }
 }
 
@@ -165,6 +169,7 @@ beforeEach(async () => {
   patchFailures = 0
   patched = []
   entryTags = new Map()
+  solidtimeTags = [TAG]
   stubFetch.mockClear()
   resetThrottle()
   vi.stubGlobal("fetch", stubFetch)
@@ -346,14 +351,70 @@ describe("releaseDeletedInvoices: tags", () => {
     expect(row.untagError).toContain("500")
     expect(entryTags.get(a)).toEqual([TAG.id, "keep"])
 
-    expect(await untagReleasedRun(runId)).toEqual({ removed: 1, failed: 0 })
+    expect(await untagReleasedRun(runId)).toEqual({ removed: 1, failed: 0, tagGone: false })
 
     expect(entryTags.get(a)).toEqual(["keep"])
     expect((await released(runId))[0]).toMatchObject({
       untag: false,
       untagError: null,
     })
-    expect(await untagReleasedRun(runId)).toEqual({ removed: 0, failed: 0 })
+    expect(await untagReleasedRun(runId)).toEqual({ removed: 0, failed: 0, tagGone: false })
+  })
+
+  async function taggedThenDeleted() {
+    const a = await addEntry({ start: "2026-03-02T09:00:00Z" })
+    const { runId, invoiceId } = await addRun({
+      number: "99-901-I01",
+      cutoffAt: "2026-03-10T12:00:00Z",
+      entryIds: [a],
+      status: "created",
+      untagged: true,
+    })
+    expect(await retagRun(runId)).toMatchObject({ tagged: 1, failed: 0 })
+    expect(entryTags.get(a)).toEqual(["keep", TAG.id])
+    await setXeroStatus(invoiceId, "DELETED")
+    return { a, runId }
+  }
+
+  it("removes the run's own tag after the project's template was edited", async () => {
+    const { a, runId } = await taggedThenDeleted()
+    await db
+      .update(project)
+      .set({ invoiceTagTemplate: "edited-{number}" })
+      .where(eq(project.id, projectId))
+
+    expect(await releaseDeletedInvoices()).toMatchObject({
+      released: 1,
+      untagFailed: 0,
+    })
+
+    expect(entryTags.get(a)).toEqual(["keep"])
+    expect((await released(runId))[0]).toMatchObject({
+      untag: false,
+      untagError: null,
+    })
+  })
+
+  it("counts the entries untagged, with no retry, when the tag was deleted in Solidtime", async () => {
+    const { runId } = await taggedThenDeleted()
+    solidtimeTags = []
+    const patchesBefore = patched.length
+
+    expect(await releaseDeletedInvoices()).toMatchObject({
+      released: 1,
+      untagFailed: 0,
+    })
+
+    expect(patched).toHaveLength(patchesBefore)
+    expect((await released(runId))[0]).toMatchObject({
+      untag: false,
+      untagError:
+        "The tag no longer exists in Solidtime, so there was nothing to remove.",
+    })
+    expect(await untagReleasedRun(runId)).toMatchObject({
+      removed: 0,
+      failed: 0,
+    })
   })
 
   it("refuses to untag a run that is not released", async () => {
