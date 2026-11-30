@@ -3,6 +3,7 @@ import Link from "next/link"
 import { PageHeader } from "@/components/page-header"
 import { Card, CardContent } from "@/components/ui/card"
 import { getSetAsidesPage } from "@/lib/ct-store"
+import type { SetAsideProgress } from "@/lib/forecast"
 import {
   formatDay,
   formatMonth,
@@ -44,8 +45,10 @@ export default async function SetAsidesPage() {
       {header}
       <p className="max-w-2xl text-sm text-muted-foreground">
         Worked out for each paid invoice: {formatPercent(data.setAsideRate)}{" "}
-        (the rate in Settings) × (amount before VAT − contractor cost). These
-        are what to move, not transfers the app has seen. The rule leaves out
+        (the rate in Settings) × (amount before VAT − contractor cost).
+        Transfers to the reserve aren&apos;t matched one by one: together they
+        cover the oldest set-asides first, so moving a little more or less than
+        shown is fine and the difference carries forward. The rule leaves out
         salaries, running costs and other income such as bank interest, so
         it&apos;s a running guide, not the tax bill: see{" "}
         <Link href="/corporation-tax" className="underline underline-offset-4">
@@ -53,6 +56,7 @@ export default async function SetAsidesPage() {
         </Link>{" "}
         for what each year owes.
       </p>
+      <Progress progress={data.progress} />
       {data.years.length === 0 && (
         <p className="text-sm text-muted-foreground">No paid invoices yet.</p>
       )}
@@ -77,9 +81,52 @@ export default async function SetAsidesPage() {
               </p>
             )}
           </header>
-          <PaidInvoices year={y} />
+          <PaidInvoices year={y} progress={data.progress} />
         </section>
       ))}
     </div>
+  )
+}
+
+function Figure({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <span className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+        {label}
+      </span>
+      <span className="font-mono text-2xl font-semibold tabular-nums">
+        {value}
+      </span>
+    </div>
+  )
+}
+
+/** What's owed on landed money since the forecast start, against what has moved. */
+function Progress({ progress: p }: { progress: SetAsideProgress }) {
+  const toMove = Number(p.stillToMove) > 0
+  const ahead = Number(p.ahead) > 0
+  return (
+    <Card>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex flex-wrap gap-x-10 gap-y-3">
+          <Figure label="Owed" value={formatPence(p.owed)} />
+          <Figure label="Moved" value={formatPence(p.moved)} />
+          {toMove ? (
+            <Figure label="Still to move" value={formatPence(p.stillToMove)} />
+          ) : (
+            <Figure
+              label={ahead ? "Ahead" : "Still to move"}
+              value={formatPence(ahead ? p.ahead : "0")}
+            />
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Since {formatDay(p.since)}, on money that has landed.
+          {Number(p.repaidBorrowing) > 0 &&
+            ` ${formatPence(p.repaidBorrowing)} of what moved paid back money borrowed from the reserve.`}
+          {ahead && " What's ahead counts towards the next set-aside."}
+        </p>
+      </CardContent>
+    </Card>
   )
 }

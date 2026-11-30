@@ -698,6 +698,8 @@ export type ForecastResult =
       reserveOwed: string
       /** Every withdrawal from the reserve since the forecast began. */
       reserveWithdrawals: ReserveWithdrawal[]
+      /** Set-asides owed on landed money against what has moved. */
+      setAsides: SetAsideProgress
       directorCount: number
       /** Salaries a month, all directors together. */
       salaryPerMonth: string
@@ -1503,11 +1505,34 @@ type Prepared = {
   /** Borrowed from the tax reserve and not paid back, as of today. */
   reserveOwed: Dec
   reserveWithdrawals: ReserveWithdrawal[]
+  setAsides: SetAsideProgress
   /** Each month's repayment of what's borrowed from the reserve. */
   reserveRepayments: Map<string, ReserveRepaymentPlan>
   firstDay: string
   lastDay: string
   displayEnd: string
+}
+
+/**
+ * Set-asides on money that has landed since the forecast start, against what
+ * has moved to the tax reserve. Transfers aren't matched one by one: their total
+ * settles the oldest set-asides first, then what was borrowed from the reserve,
+ * and anything over is ahead, counting towards the next set-aside.
+ */
+export type SetAsideProgress = {
+  since: string
+  /** Set-asides on money that has landed. */
+  owed: string
+  /** Moved to the reserve, less transfers a director marked as corrections. */
+  moved: string
+  /** Of what's moved, how much paid back money borrowed from the reserve. */
+  repaidBorrowing: string
+  /** Owed on landed money and not moved yet. */
+  stillToMove: string
+  /** Moved beyond what's owed and borrowed. */
+  ahead: string
+  /** Each day money landed: the set-aside owed on it and what's still to move. */
+  byDay: { date: string; owed: string; stillToMove: string }[]
 }
 
 export type ReserveWithdrawal = {
@@ -1891,12 +1916,21 @@ function prepare(
     ),
     ZERO
   )
+  const moved = credit
   const scheduled: { owedOn: string; moveOn: string; amount: Dec }[] = []
+  const landedByDay = new Map<string, { owed: Dec; left: Dec }>()
   const settle = (list: Owed[]) => {
     for (const o of list.sort((a, b) => a.date.localeCompare(b.date))) {
       const settled = D.min(credit, o.amount)
       credit = credit.minus(settled)
       const remaining = o.amount.minus(settled)
+      if (o.landed) {
+        const day = landedByDay.get(o.date) ?? { owed: ZERO, left: ZERO }
+        landedByDay.set(o.date, {
+          owed: day.owed.plus(o.amount),
+          left: day.left.plus(D.max(remaining, ZERO)),
+        })
+      }
       if (remaining.lte(0)) continue
       // A set-aside moves the moment the money lands.
       const moveOn = o.date > today ? o.date : today
@@ -1923,6 +1957,20 @@ function prepare(
   const repaidSoFar = D.min(credit, borrowed)
   credit = credit.minus(repaidSoFar)
   const reserveOwed = borrowed.minus(repaidSoFar)
+  const days = [...landedByDay.entries()].sort(([a], [b]) => a.localeCompare(b))
+  const setAsides: SetAsideProgress = {
+    since: settings.startDate,
+    owed: money(sum(days.map(([, d]) => d.owed))),
+    moved: money(moved),
+    repaidBorrowing: money(repaidSoFar),
+    stillToMove: money(sum(days.map(([, d]) => d.left))),
+    ahead: money(credit),
+    byDay: days.map(([date, d]) => ({
+      date,
+      owed: money(d.owed),
+      stillToMove: money(d.left),
+    })),
+  }
   settle(owed.filter((o) => !o.landed))
 
   // What's borrowed goes back on payout day, out of the payout rather than the
@@ -2091,6 +2139,7 @@ function prepare(
     vatOwedOn: (date) =>
       sum(vatItems.filter((v) => v.date <= date).map((v) => v.amount)),
     reserveOwed,
+    setAsides,
     reserveWithdrawals: withdrawals
       .map((l) => ({
         sourceId: l.sourceId,
@@ -2654,6 +2703,7 @@ export function runForecast(input: ForecastInput): ForecastResult {
     taxReserveBalance: input.taxReserveBalance,
     reserveOwed: money(prepared.reserveOwed),
     reserveWithdrawals: prepared.reserveWithdrawals,
+    setAsides: prepared.setAsides,
     directorCount: directorCount(input),
     salaryPerMonth: money(
       new D(settings.directorSalaryGbp).times(

@@ -303,7 +303,7 @@ export function createServer(caller: Caller): McpServer {
 
   tool(
     "get_forecast",
-    `The cash and take-home forecast, as on the Forecast page. Choose sections: months (money in and out, take-home each, hold-backs, buffer, reserve repayments, shortfalls), timeline (day-by-day balance and events; use from/to), invoices (every invoice, raised and forecast, with days and contractor cost), expected_money (invoices expected to land), bills (contractor bills, expected pay dates, and payments not yet matched to a bill), running_costs, accuracy (forecast vs actual per invoice), reserve_loan (withdrawals from the tax reserve, corrections and planned repayments), history (earlier months from the bank, and client payments), warnings. Defaults to months and warnings.`,
+    `The cash and take-home forecast, as on the Forecast page. Choose sections: months (money in and out, take-home each, hold-backs, buffer, reserve repayments, shortfalls), timeline (day-by-day balance and events; use from/to), invoices (every invoice, raised and forecast, with days and contractor cost), expected_money (invoices expected to land), bills (contractor bills, expected pay dates, and payments not yet matched to a bill), running_costs, accuracy (forecast vs actual per invoice), reserve_loan (withdrawals from the tax reserve, corrections, planned repayments, and set-asides owed on landed money against what has moved), history (earlier months from the bank, and client payments), warnings. Defaults to months and warnings.`,
     {
       sections: z
         .array(z.enum(FORECAST_SECTIONS))

@@ -1340,6 +1340,57 @@ describe("set-asides", () => {
       })
     )
     expect(r.reserveOwed).toBe("400.00")
+    expect(r.setAsides).toMatchObject({
+      owed: "200.00",
+      moved: "300.00",
+      repaidBorrowing: "100.00",
+      stillToMove: "0.00",
+      ahead: "0.00",
+      byDay: [{ date: "2026-05-15", owed: "200.00", stillToMove: "0.00" }],
+    })
+  })
+
+  it("reports set-asides still to move, and moving a little extra as ahead", () => {
+    const pay = (sourceId: string, date: string): CashLine => ({
+      ...raw({
+        sourceId,
+        source: "payment",
+        direction: "in",
+        date,
+        amount: "1000.00",
+      }),
+      kind: "client_payment",
+      personId: null,
+    })
+    const move = (amount: string): CashLine => ({
+      ...raw({ sourceId: `t-${amount}`, date: "2026-05-21", amount }),
+      kind: "set_aside",
+      personId: null,
+    })
+    const under = run(
+      baseInput({
+        ...noWork,
+        cash: [pay("a", "2026-05-15"), pay("b", "2026-05-20"), move("250.00")],
+      })
+    )
+    // 200 owed on each payment; 250 covers the first and 50 of the second.
+    expect(under.setAsides).toMatchObject({
+      owed: "400.00",
+      moved: "250.00",
+      stillToMove: "150.00",
+      ahead: "0.00",
+      byDay: [
+        { date: "2026-05-15", stillToMove: "0.00" },
+        { date: "2026-05-20", stillToMove: "150.00" },
+      ],
+    })
+    const over = run(
+      baseInput({ ...noWork, cash: [pay("a", "2026-05-15"), move("210.00")] })
+    )
+    expect(over.setAsides).toMatchObject({
+      stillToMove: "0.00",
+      ahead: "10.00",
+    })
   })
 
   it("leaves a withdrawal marked as a correction out of what's borrowed", () => {

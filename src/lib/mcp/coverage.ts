@@ -102,6 +102,7 @@ export const FORECAST_FIELDS: Record<
   runningCostAverage: "running_costs",
   runningCosts: "running_costs",
   reserveWithdrawals: "reserve_loan",
+  setAsides: "reserve_loan",
   cashHistory: "history",
   invoicePayments: "history",
   warnings: "warnings",

@@ -5,7 +5,11 @@ import { sql } from "drizzle-orm"
 
 import { db } from "@/db"
 import { ctForYear, type CtYear } from "@/lib/corporation-tax"
-import { financialYearOf, londonDate } from "@/lib/forecast"
+import {
+  financialYearOf,
+  londonDate,
+  type SetAsideProgress,
+} from "@/lib/forecast"
 import { getForecastPage } from "@/lib/forecast-store"
 import { paidView, type PaidYear } from "@/lib/forecast-views"
 import { CATEGORY_COLOUR } from "@/lib/forecast-colours"
@@ -257,6 +261,7 @@ export async function getCorporationTaxPage(): Promise<CtPage | null> {
 export type SetAsidesPage = {
   years: PaidYear[]
   setAsideRate: number
+  progress: SetAsideProgress
 }
 
 /** Paid invoices since tracking's financial year began, each with its set-aside. */
@@ -270,5 +275,6 @@ export async function getSetAsidesPage(): Promise<SetAsidesPage | null> {
   return {
     years: paidView(result, []).years,
     setAsideRate: settings.ct_set_aside_rate,
+    progress: result.setAsides,
   }
 }

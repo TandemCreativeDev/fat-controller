@@ -3,6 +3,7 @@ import {
   type PaidInvoice,
   type PaidYear,
 } from "@/lib/forecast-views"
+import type { SetAsideProgress } from "@/lib/forecast"
 import { CATEGORY_COLOUR } from "@/lib/forecast-colours"
 import { formatDayName, formatPence } from "@/lib/format"
 
@@ -37,8 +38,27 @@ function InvoiceTile({ invoice: i }: { invoice: PaidInvoice }) {
   )
 }
 
+/** Whether a day's set-aside has moved, once the forecast counts that day. */
+function DayStatus({ left }: { left: string | undefined }) {
+  if (left === undefined) return null
+  return Number(left) > 0 ? (
+    <span className="text-xs text-destructive tabular-nums">
+      {formatPence(left)} still to move
+    </span>
+  ) : (
+    <span className="text-xs text-emerald-500">Moved</span>
+  )
+}
+
 /** A year's paid invoices by the day they were paid, each with its set-aside. */
-export function PaidInvoices({ year }: { year: PaidYear }) {
+export function PaidInvoices({
+  year,
+  progress,
+}: {
+  year: PaidYear
+  progress: SetAsideProgress
+}) {
+  const left = new Map(progress.byDay.map((d) => [d.date, d.stillToMove]))
   return (
     <div className="flex flex-col gap-4">
       {paidByDay(year.invoices).map((day) => (
@@ -47,10 +67,13 @@ export function PaidInvoices({ year }: { year: PaidYear }) {
             <span className="font-medium">
               Paid {formatDayName(day.paidOn)}
             </span>
-            <span className="tabular-nums">
-              <span className="text-muted-foreground">To move </span>
-              <span className="font-mono font-semibold">
-                {formatPence(day.setAside)}
+            <span className="flex items-baseline gap-3 tabular-nums">
+              <DayStatus left={left.get(day.paidOn)} />
+              <span>
+                <span className="text-muted-foreground">To move </span>
+                <span className="font-mono font-semibold">
+                  {formatPence(day.setAside)}
+                </span>
               </span>
             </span>
           </h4>
