@@ -1,0 +1,102 @@
+import { sql } from "drizzle-orm"
+import {
+  check,
+  date,
+  integer,
+  numeric,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from "drizzle-orm/pg-core"
+
+import { user } from "./auth"
+import { project } from "./forecast"
+
+const money = (name: string) => numeric(name, { precision: 14, scale: 2 })
+const tstz = (name: string) => timestamp(name, { withTimezone: true })
+
+export const invoiceRunStatus = pgEnum("invoice_run_status", [
+  "pending",
+  "created",
+  "failed",
+  "tagged",
+])
+export const invoiceRunSource = pgEnum("invoice_run_source", [
+  "scheduled",
+  "manual",
+])
+export const invoiceEntryTagStatus = pgEnum("invoice_entry_tag_status", [
+  "untagged",
+  "tagged",
+  "failed",
+])
+
+/**
+ * One attempt to bill a project's time. `id` is also sent to Xero as the
+ * invoice `Reference`.
+ */
+export const invoiceRun = pgTable(
+  "invoice_run",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "restrict" }),
+    windowFrom: tstz("window_from").notNull(),
+    windowTo: tstz("window_to").notNull(),
+    cutoffAt: tstz("cutoff_at").notNull(),
+    status: invoiceRunStatus("status").notNull().default("pending"),
+    source: invoiceRunSource("source").notNull(),
+    xeroInvoiceId: uuid("xero_invoice_id"),
+    xeroInvoiceNumber: text("xero_invoice_number"),
+    totalGbp: money("total_gbp").notNull(),
+    solidtimeTotalGbp: money("solidtime_total_gbp"),
+    dueDate: date("due_date"),
+    error: text("error"),
+    /** Null for a scheduled run. */
+    createdBy: text("created_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    createdAt: tstz("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    unique("invoice_run_xero_invoice_number_key").on(t.xeroInvoiceNumber),
+    check("invoice_run_window_order", sql`${t.windowFrom} < ${t.windowTo}`),
+    check(
+      "invoice_run_created_has_invoice",
+      sql`${t.status} not in ('created', 'tagged') or ${t.xeroInvoiceId} is not null`
+    ),
+  ]
+)
+
+/**
+ * A time entry a run billed. A failed run keeps no entries, so its time can be
+ * billed again.
+ */
+export const invoiceRunEntry = pgTable(
+  "invoice_run_entry",
+  {
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => invoiceRun.id, { onDelete: "cascade" }),
+    /**
+     * No foreign key to `solidtime_time_entry` on purpose: the Solidtime sync
+     * deletes entries Solidtime no longer returns, and the ledger must outlive them.
+     */
+    timeEntryId: uuid("time_entry_id").notNull(),
+    durationSeconds: integer("duration_seconds").notNull(),
+    tagStatus: invoiceEntryTagStatus("tag_status")
+      .notNull()
+      .default("untagged"),
+    tagError: text("tag_error"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.runId, t.timeEntryId] }),
+    unique("invoice_run_entry_time_entry_id_key").on(t.timeEntryId),
+    check("invoice_run_entry_duration_positive", sql`${t.durationSeconds} > 0`),
+  ]
+)

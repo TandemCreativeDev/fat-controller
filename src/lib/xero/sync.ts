@@ -7,6 +7,7 @@ import {
   eq,
   getColumns,
   inArray,
+  notInArray,
   sql,
   type InferInsertModel,
   type SQL,
@@ -28,6 +29,7 @@ import {
   xeroCreditNote,
   xeroInvoice,
   xeroInvoiceLine,
+  xeroItem,
   xeroManualJournal,
   xeroOrganisation,
   xeroPayment,
@@ -136,6 +138,25 @@ export const RESOURCES = [
           set: { group: sql.raw(`excluded."group"`) },
           setWhere: sql`${accountGroup.source} = 'auto'`,
         })
+    },
+  }),
+  resource({
+    name: "items",
+    path: "Items",
+    key: "Items",
+    paged: false,
+    incremental: false,
+    schema: rec.itemSchema,
+    // Xero returns every item, so drop the ones it deleted: their codes can be reused.
+    save: async (tx, rs) => {
+      const items = rs.map(rec.mapItem)
+      await tx.delete(xeroItem).where(
+        notInArray(
+          xeroItem.itemId,
+          items.map((i) => i.itemId)
+        )
+      )
+      await upsert(tx, xeroItem, xeroItem.itemId, items)
     },
   }),
   resource({

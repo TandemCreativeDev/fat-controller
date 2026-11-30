@@ -8,9 +8,46 @@ paths:
 
 # Database rules
 
-- Schema lives in `src/db/schema/*.ts`; change it, then `pnpm db:generate --name <what>`. Never hand-write or edit a generated migration that has been pushed.
+These are non-negotiable for new tables and columns. A schema PR that breaks one is rejected.
+
+## Normalisation
+
+- **3NF.** Every non-key column depends on the key, the whole key and nothing but the key.
+- **Don't store anything derivable.** Compute it in `src/lib/*.ts` (or a view). Totals, counts, running balances and statuses that follow from other rows are not columns.
+- **Atomic cells only.** No `jsonb`, `json`, array, or delimited or encoded text columns. Composite data becomes child rows keyed by `(parent_id, position)`.
+- **Controlled redundancy** is allowed only when the database keeps it consistent (a composite FK to the source of truth, plus a trigger if the app would otherwise supply the value). App code never writes or syncs a redundant value.
+
+## Relationships
+
+- **No polymorphic relationships.** Every FK targets exactly one table. Never add `(target_type, target_id)` columns.
+- Every FK states its `ON DELETE` behaviour on purpose.
+
+## Enums, lookups and checks
+
+- Use a `pgEnum` for a fixed option set that carries only a name.
+- Use a **lookup table** only when options carry extra attributes or must be extensible without a migration. Don't add one without a stated reason.
+- Use a `CHECK` only where an enum is impossible: numeric domains, ordering of two columns, or "column A is set when status is B".
+
+## Drizzle and migrations
+
+- Schema lives in `src/db/schema/*.ts`; change it, then `pnpm db:generate --name <what>`.
+- Never edit a migration once it has been pushed, let alone merged: preview builds apply it. Hand-written additions (such as a grant) go in before the migration is first pushed.
 - Migrations run on every production build against the live database while the old deploy still serves: add → backfill → remove in a later push. No renames or drops in one step.
 - Drizzle is 1.0 rc: `drizzle({ client })` takes no `schema`; use `drizzle-orm/zod` for generated Zod schemas. Check `node_modules/drizzle-orm` types before using an API from memory.
 - Money: `numeric(14,2)`, GBP. Raw Xero tables keep `raw jsonb` beside typed columns.
+- A new table is decided in `src/lib/mcp/access.ts`, explained in `src/lib/mcp/glossary.ts`, and its `fc_analyst` grant is appended to the migration.
 - Seed is idempotent (upsert / on conflict do nothing) and must never overwrite user-edited rows or passwords.
-- Every constraint or trigger gets a Vitest integration test against Docker Postgres.
+
+## Tests
+
+Every constraint, trigger and composite FK gets a Vitest integration test against Docker Postgres. It proves that valid data passes and that the misuse it guards against fails.
+
+## Existing exceptions
+
+These predate the rules. Don't refactor them here, and don't copy them. New tables follow the rules with no exceptions.
+
+- `raw jsonb` on the raw Xero and Solidtime tables.
+- `settings.value`.
+- The date arrays on `project` (`extra_invoice_dates`, `skipped_invoice_dates`).
+- The text keys of `invoice_expectation`, `running_cost_one_off` and `running_cost_fixed`.
+- `invoice_run_entry.time_entry_id` has no foreign key to `solidtime_time_entry`, on purpose: the Solidtime sync deletes entries Solidtime no longer returns, and the ledger must outlive them.
