@@ -1,5 +1,6 @@
 import type { ForecastResult } from "@/lib/forecast"
 import type { ForecastPageData } from "@/lib/forecast-store"
+import type { Warning } from "@/lib/invoice-store"
 import type { SettingKey } from "@/lib/settings"
 
 /**
@@ -35,6 +36,7 @@ export const TOOLS = [
   "sync_status",
   "get_analysis_pack",
   "get_forecast_pack",
+  "get_invoicing",
 ] as const
 export type ToolName = (typeof TOOLS)[number]
 
@@ -48,6 +50,7 @@ type Hidden = { hidden: string }
 export const PAGES: Record<string, readonly ToolName[] | Hidden> = {
   "/": { hidden: "Redirects to /forecast." },
   "/forecast": ["get_forecast", "get_balances", "get_forecast_pack"],
+  "/invoices": ["get_invoicing", "run_query"],
   "/pnl": ["get_pnl", "get_analysis_pack"],
   "/clients": ["get_clients", "get_aged_debtors"],
   "/staff": ["get_staff_pay", "get_take_home"],
@@ -127,6 +130,13 @@ export const FORECAST_PAGE_FIELDS: Record<
   adjustments: "run_query",
   setup: { hidden: "Setup checklist for the page itself." },
   operatingAccountId: { hidden: "An internal ID; roles are in get_settings." },
+}
+
+/** Every warning an invoice preview gives, and the tool that shows it. */
+export const INVOICE_WARNINGS: Record<Warning["kind"], ToolName | Hidden> = {
+  logged_late: "get_invoicing",
+  flagged_invoices: "get_invoicing",
+  timer_running: "get_invoicing",
 }
 
 /** Every app setting: shown by get_settings, or hidden with a reason. */

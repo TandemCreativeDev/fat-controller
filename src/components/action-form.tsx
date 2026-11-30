@@ -14,6 +14,8 @@ export function ActionForm({
   submit,
   variant = "default",
   resetOnSuccess = false,
+  confirm,
+  disabled = false,
   className,
   children,
 }: {
@@ -22,6 +24,9 @@ export function ActionForm({
   variant?: "default" | "outline" | "ghost" | "destructive"
   /** Clear the fields once saved, for a form that adds a new row. */
   resetOnSuccess?: boolean
+  /** Ask this before submitting; cancelling sends nothing. */
+  confirm?: string
+  disabled?: boolean
   className?: string
   children?: React.ReactNode
 }) {
@@ -40,6 +45,7 @@ export function ActionForm({
       // away what was typed whenever a value needs correcting.
       onSubmit={(e) => {
         e.preventDefault()
+        if (confirm && !window.confirm(confirm)) return
         const data = new FormData(e.currentTarget)
         startTransition(() => formAction(data))
       }}
@@ -58,7 +64,7 @@ export function ActionForm({
           type="submit"
           variant={variant}
           size="sm"
-          disabled={pending}
+          disabled={pending || disabled}
           className={pinned ? "w-full" : undefined}
         >
           {pending ? "Saving…" : submit}
