@@ -21,6 +21,9 @@ function InvoiceTile({ invoice: i }: { invoice: PaidInvoice }) {
       <p className="truncate font-mono text-xs text-muted-foreground tabular-nums">
         {i.invoiceNumber} · {formatPence(i.profit)} profit
       </p>
+      {i.basis === "dates" && (
+        <p className="text-xs text-muted-foreground">Worked out by dates</p>
+      )}
       {(i.partPaid || i.noCostMatched) && (
         <p className="text-xs">
           {i.partPaid && (

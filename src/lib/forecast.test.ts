@@ -115,6 +115,7 @@ function entry(
     userId,
     projectId,
     date,
+    start: `${date}T12:00:00.000Z`,
     seconds: hours * 3600,
     billable: true,
     running: false,
@@ -175,6 +176,7 @@ function baseInput(overrides: Partial<ForecastInput> = {}): ForecastInput {
       // 112.5 hours = 15 days, so the director's daily rate on Beta is exactly 0.5.
       entry("u-d1", "st-b", "2026-05-01", 112.5),
     ],
+    ledger: [],
     invoices: [
       {
         invoiceId: "inv1",
@@ -3421,5 +3423,274 @@ describe("paid invoices", () => {
       ["after", true],
       ["early", false],
     ])
+  })
+})
+
+describe("days and cost from the ledger", () => {
+  const raised = (invoiceId: string, number: string, date: string) => ({
+    invoiceId,
+    invoiceNumber: number,
+    invoiceDate: date,
+    dueDate: date,
+    subTotal: "15000.00",
+    totalTax: "0.00",
+    total: "15000.00",
+    outstanding: "0.00",
+  })
+  const early = entry("u-c1", "st-a", "2026-05-01", 7.5)
+  const late = entry("u-c1", "st-a", "2026-05-10", 7.5)
+  const after = entry("u-c1", "st-a", "2026-05-20", 7.5)
+  const billedBy = (e: TimeEntryInput) => ({
+    timeEntryId: e.id,
+    seconds: e.seconds,
+    userId: e.userId as string | null,
+    date: e.date as string | null,
+  })
+  const base = (over: Partial<ForecastInput> = {}) =>
+    baseInput({
+      entries: [early, late, after],
+      invoices: [
+        raised("inv0", "AAA-I1", "2026-05-15"),
+        raised("inv1", "AAA-I2", "2026-05-29"),
+      ],
+      overrides: [],
+      ...over,
+    })
+  const ledger = [
+    {
+      invoiceId: "inv0",
+      projectId: "pa",
+      cutoffAt: "2026-05-15T23:59:59.999Z",
+      entries: [billedBy(early)],
+      deferredEntryIds: [],
+    },
+    {
+      invoiceId: "inv1",
+      projectId: "pa",
+      cutoffAt: "2026-05-29T23:59:59.999Z",
+      entries: [billedBy(late), billedBy(after)],
+      deferredEntryIds: [],
+    },
+  ]
+  const invoice = (r: ReturnType<typeof run>, id: string) =>
+    r.invoices.find((i) => i.invoiceId === id)!
+
+  it("keeps the date rule for invoices with no run", () => {
+    const r = run(base())
+    expect(invoice(r, "inv0")).toMatchObject({
+      basis: "dates",
+      trackedDays: "2.0000",
+      contractorCost: "600.00",
+    })
+    expect(invoice(r, "inv1")).toMatchObject({
+      basis: "dates",
+      trackedDays: "1.0000",
+      contractorCost: "300.00",
+    })
+  })
+
+  it("gives a late-logged entry to the invoice that billed it", () => {
+    const r = run(base({ ledger }))
+    expect(invoice(r, "inv0")).toMatchObject({
+      basis: "ledger",
+      trackedDays: "1.0000",
+      totalDays: "1.0000",
+      contractorCost: "300.00",
+    })
+    expect(invoice(r, "inv1")).toMatchObject({
+      basis: "ledger",
+      trackedDays: "2.0000",
+      contractorCost: "600.00",
+      amount: "15000.00",
+    })
+  })
+
+  it("sets aside the rate on the amount less the ledger's contractor cost", () => {
+    const r = run(base({ ledger }))
+    // 20% × (15,000 − 2 days at £300)
+    expect(invoice(r, "inv1").setAside).toBe("2880.00")
+  })
+
+  it("counts a billed entry missing from Solidtime in days, not cost, and warns", () => {
+    const gone = {
+      timeEntryId: "gone",
+      seconds: 5400,
+      userId: null,
+      date: null,
+    }
+    const r = run(
+      base({
+        ledger: [ledger[0], { ...ledger[1], entries: [billedBy(late), gone] }],
+      })
+    )
+    expect(invoice(r, "inv1")).toMatchObject({
+      trackedDays: "1.2000",
+      contractorCost: "300.00",
+    })
+    expect(r.warnings.filter((w) => w.kind === "ledger_entry_missing")).toEqual(
+      [
+        {
+          kind: "ledger_entry_missing",
+          message:
+            "Invoice AAA-I2 billed 1.50 hours no longer in Solidtime: they count towards its days, not its contractor cost.",
+        },
+      ]
+    )
+  })
+
+  it("warns about a paid invoice with no run, naming it", () => {
+    const r = run(base({ ledger: [ledger[0]] }))
+    expect(r.warnings.filter((w) => w.kind === "invoice_no_ledger")).toEqual([
+      {
+        kind: "invoice_no_ledger",
+        message:
+          "Paid invoice AAA-I2 has no ledger run, so its days and contractor cost are worked out by dates.",
+      },
+    ])
+    expect(
+      run(base({ ledger })).warnings.filter(
+        (w) => w.kind === "invoice_no_ledger"
+      )
+    ).toEqual([])
+  })
+
+  it("shows each invoice's period from the first day it billed", () => {
+    const r = run(base({ ledger }))
+    expect(invoice(r, "inv0")).toMatchObject({
+      periodStart: "2026-05-01",
+      periodEnd: "2026-05-15",
+    })
+    expect(invoice(r, "inv1")).toMatchObject({
+      periodStart: "2026-05-10",
+      periodEnd: "2026-05-29",
+    })
+  })
+
+  it("never starts a period after it ends when two invoices share a date", () => {
+    const r = run(
+      base({
+        invoices: [
+          raised("inv0", "AAA-I1", "2026-05-15"),
+          raised("inv1", "AAA-I2", "2026-05-15"),
+        ],
+      })
+    )
+    for (const id of ["inv0", "inv1"]) {
+      const i = invoice(r, id)
+      expect(i.periodStart <= i.periodEnd).toBe(true)
+    }
+    expect(invoice(r, "inv1")).toMatchObject({
+      periodStart: "2026-05-15",
+      trackedDays: "0.0000",
+    })
+  })
+
+  it("starts the next invoice's period the day after an end-of-day cutoff", () => {
+    const logged = entry("u-c1", "st-a", "2026-05-30", 7.5)
+    const r = run(
+      base({
+        entries: [late, logged],
+        invoices: [raised("inv1", "AAA-I2", "2026-05-29")],
+        ledger: [
+          {
+            invoiceId: "inv1",
+            projectId: "pa",
+            cutoffAt: "2026-05-29T22:59:59.999Z",
+            entries: [billedBy(late)],
+            deferredEntryIds: [],
+          },
+        ],
+      })
+    )
+    const next = r.invoices.find(
+      (i) => i.status === "forecast" && i.projectId === "pa"
+    )!
+    expect(next.trackedDays).toBe("1.0000")
+    expect(next.periodStart).toBe("2026-05-30")
+  })
+
+  it("bills on the next invoice a timer a run left running", () => {
+    const timer = entry("u-c1", "st-a", "2026-05-29", 3.75, {
+      start: "2026-05-29T09:00:00.000Z",
+    })
+    const r = run(
+      base({
+        entries: [late, timer],
+        invoices: [raised("inv1", "AAA-I2", "2026-05-29")],
+        ledger: [
+          {
+            invoiceId: "inv1",
+            projectId: "pa",
+            cutoffAt: "2026-05-29T10:00:00.000Z",
+            entries: [billedBy(late)],
+            deferredEntryIds: [timer.id],
+          },
+        ],
+      })
+    )
+    const next = r.invoices.find(
+      (i) => i.status === "forecast" && i.projectId === "pa"
+    )!
+    expect(next.trackedDays).toBe("0.5000")
+  })
+
+  it("starts the next invoice from the ledger's cutoff", () => {
+    const logged = entry("u-c1", "st-a", "2026-05-29", 7.5, {
+      start: "2026-05-29T14:00:00.000Z",
+    })
+    const earlier = entry("u-c1", "st-a", "2026-05-28", 7.5)
+    const r = run(
+      base({
+        entries: [late, logged, earlier],
+        invoices: [raised("inv1", "AAA-I2", "2026-05-29")],
+        ledger: [
+          {
+            invoiceId: "inv1",
+            projectId: "pa",
+            cutoffAt: "2026-05-29T10:00:00.000Z",
+            entries: [billedBy(late)],
+            deferredEntryIds: [],
+          },
+        ],
+      })
+    )
+    const next = r.invoices.find(
+      (i) => i.status === "forecast" && i.projectId === "pa"
+    )!
+    // The 28th started before the cutoff and no invoice billed it: it is on none.
+    expect(next.trackedDays).toBe("1.0000")
+    expect(next.periodStart).toBe("2026-05-29")
+    expect(next.basis).toBeNull()
+  })
+
+  it("starts from the cutoff on the first invoice still to come, past a missed one", () => {
+    const logged = entry("u-c1", "st-a", "2026-05-29", 7.5, {
+      start: "2026-05-29T14:00:00.000Z",
+    })
+    const r = run(
+      base({
+        today: "2026-06-18",
+        lastXeroSync: "2026-06-18",
+        entries: [late, logged],
+        invoices: [raised("inv1", "AAA-I2", "2026-05-29")],
+        ledger: [
+          {
+            invoiceId: "inv1",
+            projectId: "pa",
+            cutoffAt: "2026-05-29T10:00:00.000Z",
+            entries: [billedBy(late)],
+            deferredEntryIds: [],
+          },
+        ],
+      })
+    )
+    const on = (date: string) =>
+      r.invoices.find((i) => i.projectId === "pa" && i.invoiceDate === date)!
+    expect(on("2026-06-12").status).toBe("missed")
+    expect(on("2026-06-26")).toMatchObject({
+      status: "forecast",
+      trackedDays: "1.0000",
+      periodStart: "2026-05-29",
+    })
   })
 })
