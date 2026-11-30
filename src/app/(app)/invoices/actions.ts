@@ -1,13 +1,16 @@
 "use server"
 
+import { eq } from "drizzle-orm"
 import { revalidatePath } from "next/cache"
 import { z } from "zod"
 
 import type { FormState } from "@/components/action-form"
+import { db } from "@/db"
+import { invoiceRun } from "@/db/schema"
 import { createInvoice } from "@/lib/invoice-store"
 import { saveReconcileDecision } from "@/lib/reconcile-store"
 import { requireDirector } from "@/lib/session"
-import { retagRun } from "@/lib/solidtime/tags"
+import { retagRun, TAG_GONE, untagReleasedRun } from "@/lib/solidtime/tags"
 import { firstError } from "@/lib/form"
 
 const refresh = () => revalidatePath("/invoices")
@@ -57,6 +60,22 @@ export async function retryTags(
   if (!parsed.success) return { ok: false, message: "That run does not exist." }
   let result
   try {
+    const [run] = await db
+      .select({ status: invoiceRun.status })
+      .from(invoiceRun)
+      .where(eq(invoiceRun.id, parsed.data))
+    if (run?.status === "released") {
+      const untag = await untagReleasedRun(parsed.data)
+      refresh()
+      if (untag.tagGone) return { ok: true, message: TAG_GONE }
+      return {
+        ok: untag.failed === 0,
+        message:
+          untag.failed === 0
+            ? `Removed the tag from ${untag.removed} time ${untag.removed === 1 ? "entry" : "entries"}.`
+            : `Removed it from ${untag.removed}, and ${untag.failed} could not be cleared. Try again later.`,
+      }
+    }
     result = await retagRun(parsed.data)
   } catch (err) {
     return {

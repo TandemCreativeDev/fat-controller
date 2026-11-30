@@ -400,6 +400,111 @@ describe("applyReconcile", () => {
     expect(await reconciledRuns()).toHaveLength(0)
   })
 
+  it("rebuilds the runs from a reconciled invoice voided later, and says why a matched invoice is not recorded meanwhile", async () => {
+    for (let d = 2; d <= 7; d++) await addDay(d)
+    const first = await addInvoice({
+      number: "99-901-I01",
+      sentOn: 4,
+      days: "3",
+    })
+    const second = await addInvoice({
+      number: "99-901-I02",
+      sentOn: 7,
+      days: "6",
+    })
+    await applyReconcile()
+    await saveReconcileDecision(
+      second,
+      { kind: "window", from: "2026-03-02", to: "2026-03-07" },
+      directorId
+    )
+    expect((await reconciledRuns()).map((r) => r.xeroInvoiceNumber)).toEqual([
+      "99-901-I01",
+    ])
+    const held = (await reconcileReport(projectId))[0].rows
+    expect(
+      held.map((r) => [r.number, r.outcome, r.recorded, r.heldBy])
+    ).toEqual([
+      ["99-901-I01", "flagged", true, null],
+      ["99-901-I02", "resolved", false, "99-901-I01"],
+    ])
+
+    await db
+      .update(xeroInvoice)
+      .set({ status: "VOIDED" })
+      .where(eq(xeroInvoice.invoiceId, first))
+    const result = await applyReconcile()
+
+    expect(result).toMatchObject({ status: "done", recorded: 1, removed: 1 })
+    const runs = await reconciledRuns()
+    expect(runs.map((r) => r.xeroInvoiceId)).toEqual([second])
+    expect(await entriesOf(runs[0].id)).toEqual(ids(2, 3, 4, 5, 6, 7))
+    expect(
+      (await reconcileReport(projectId))[0].rows.map((r) => [
+        r.number,
+        r.outcome,
+        r.recorded,
+        r.heldBy,
+      ])
+    ).toEqual([
+      ["99-901-I01", "skipped", false, null],
+      ["99-901-I02", "resolved", true, null],
+    ])
+    expect(await applyReconcile()).toMatchObject({ recorded: 0, removed: 0 })
+  })
+
+  it("rebuilds the runs when an approved invoice is sent after its run was recorded, leaving no entry between windows", async () => {
+    for (let d = 2; d <= 7; d++) await addDay(d)
+    const afterSend = id(1, 999)
+    await db.insert(solidtimeTimeEntry).values({
+      id: afterSend,
+      userId: ALICE,
+      projectId: ST_PROJECT,
+      start: new Date("2026-03-04T20:00:00Z"),
+      end: new Date("2026-03-04T21:00:00Z"),
+      durationSeconds: 3600,
+      billable: true,
+      type: "work",
+      raw: {},
+    })
+    const first = await addInvoice({
+      number: "99-901-I01",
+      sentOn: 4,
+      days: "3",
+    })
+    await addInvoice({ number: "99-901-I02", sentOn: 7, days: "3" })
+    await db
+      .update(xeroInvoice)
+      .set({ sentAt: null })
+      .where(eq(xeroInvoice.invoiceId, first))
+    await applyReconcile()
+    const recorded = await reconciledRuns()
+    expect(recorded.map((r) => r.cutoffAt.toISOString()).sort()).toEqual([
+      "2026-03-04T23:59:59.999Z",
+      "2026-03-07T17:00:00.000Z",
+    ])
+
+    await db
+      .update(xeroInvoice)
+      .set({ sentAt: new Date("2026-03-04T17:00:00Z") })
+      .where(eq(xeroInvoice.invoiceId, first))
+    const result = await applyReconcile()
+
+    expect(result).toMatchObject({ status: "done", recorded: 2, removed: 2 })
+    const runs = (await reconciledRuns()).sort(
+      (a, b) => a.cutoffAt.getTime() - b.cutoffAt.getTime()
+    )
+    expect(runs.map((r) => r.cutoffAt.toISOString())).toEqual([
+      "2026-03-04T17:00:00.000Z",
+      "2026-03-07T17:00:00.000Z",
+    ])
+    expect(await entriesOf(runs[0].id)).toEqual(ids(2, 3, 4))
+    expect(await entriesOf(runs[1].id)).toEqual(
+      [afterSend, ...ids(5, 6, 7)].sort()
+    )
+    expect(await applyReconcile()).toMatchObject({ recorded: 0, removed: 0 })
+  })
+
   it("is busy while another create or reconcile holds the lease", async () => {
     await db.execute(
       sql`insert into sync_lock (id, token, locked_until) values ('invoice', gen_random_uuid(), now() + interval '1 minute')`

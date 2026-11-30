@@ -94,6 +94,16 @@ describe("invoice ledger constraints", () => {
     ).resolves.toBeDefined()
   })
 
+  it("stores a run's tag name and tag id together, or neither", async () => {
+    for (const tag of [{ tagName: "INV-1" }, { tagId: "tag-1" }])
+      await expect(
+        db.insert(invoiceRun).values(run(tag))
+      ).rejects.toMatchObject(violates("invoice_run_tag_pair"))
+    await expect(
+      db.insert(invoiceRun).values(run({ tagName: "INV-1", tagId: "tag-1" }))
+    ).resolves.toBeDefined()
+  })
+
   it("requires a positive duration", async () => {
     const r = run()
     await db.insert(invoiceRun).values(r)

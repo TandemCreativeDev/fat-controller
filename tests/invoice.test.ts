@@ -946,6 +946,32 @@ describe("createInvoice", () => {
     expect(patches()).toHaveLength(patchesBefore)
   })
 
+  it("records the tag it applied on the run", async () => {
+    await createNow()
+
+    expect((await runs())[0]).toMatchObject({
+      tagName: "99-901-I01",
+      tagId: "tag-99-901-I01",
+    })
+  })
+
+  it("retags with the run's own tag after the template changed", async () => {
+    patchFailures = 1
+    await createNow()
+    const [run] = await runs()
+    expect(run.status).toBe("created")
+    await db.update(project).set({ invoiceTagTemplate: "edited-{number}" })
+
+    const retagged = await retagRun(run.id)
+
+    expect(retagged).toMatchObject({ failed: 0, runTagged: true })
+    expect([...entryTags.values()]).toEqual([
+      ["tag-99-901-I01"],
+      ["tag-99-901-I01"],
+    ])
+    expect(solidtimeTags.map((t) => t.name)).toEqual(["99-901-I01"])
+  })
+
   it("turns tagging off for an empty template", async () => {
     await db.update(project).set({ invoiceTagTemplate: "" })
 

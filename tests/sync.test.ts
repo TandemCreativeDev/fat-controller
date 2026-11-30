@@ -6,6 +6,9 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { db, pool } from "@/db"
 import {
   accountGroup,
+  invoiceRun,
+  invoiceRunEntry,
+  invoiceRunReleasedEntry,
   syncCursor,
   syncLock,
   project,
@@ -379,6 +382,91 @@ describe("runSync", () => {
     expect(after).toMatchObject({ status: "PAID" })
     expect(after.sentAt?.toISOString()).toBe("2026-02-05T09:00:00.000Z")
   })
+
+  it.each(["DELETED", "VOIDED"])(
+    "releases the app's run once Xero returns its invoice as %s",
+    async (status) => {
+      const [{ id: projectId }] = await db
+        .insert(project)
+        .values({ code: "99-901", name: "Example Build" })
+        .returning({ id: project.id })
+      const draft = {
+        ...invoice(1, "2026-02-01T10:00:00Z"),
+        InvoiceNumber: "99-901-I01",
+        Status: "DRAFT",
+      }
+      const [run] = await db
+        .insert(invoiceRun)
+        .values({
+          projectId,
+          windowFrom: new Date("2026-01-01T00:00:00Z"),
+          windowTo: new Date("2026-01-31T23:59:59Z"),
+          cutoffAt: new Date("2026-01-31T23:59:59Z"),
+          status: "created",
+          source: "manual",
+          xeroInvoiceId: draft.InvoiceID,
+          xeroInvoiceNumber: draft.InvoiceNumber,
+          totalGbp: "100.00",
+        })
+        .returning({ id: invoiceRun.id })
+      const entryIds = [randomUUID(), randomUUID()]
+      await db.insert(invoiceRunEntry).values(
+        entryIds.map((timeEntryId) => ({
+          runId: run.id,
+          timeEntryId,
+          durationSeconds: 3600,
+        }))
+      )
+      const runNow = async () =>
+        (await db.select().from(invoiceRun).where(eq(invoiceRun.id, run.id)))[0]
+      const releaseStep = (r: Awaited<ReturnType<typeof runSync>>) =>
+        r.status === "busy"
+          ? undefined
+          : r.steps.find((s) => s.resource === "invoice_release")
+
+      invoicePages = { 1: [draft] }
+      expect(releaseStep(await runSync("manual", 60_000))).toMatchObject({
+        rows: 0,
+      })
+      expect((await runNow()).status).toBe("created")
+
+      mockXero()
+      invoicePages = {
+        1: [
+          {
+            ...draft,
+            Status: status,
+            UpdatedDateUTC: ms("2026-03-01T00:00:00Z"),
+          },
+        ],
+      }
+      expect(releaseStep(await runSync("cron", 60_000))).toMatchObject({
+        rows: 1,
+        complete: true,
+      })
+
+      expect(await runNow()).toMatchObject({
+        status: "released",
+        xeroInvoiceNumber: "99-901-I01",
+      })
+      expect(
+        await db
+          .select()
+          .from(invoiceRunEntry)
+          .where(eq(invoiceRunEntry.runId, run.id))
+      ).toEqual([])
+      expect(
+        (
+          await db
+            .select({ id: invoiceRunReleasedEntry.timeEntryId })
+            .from(invoiceRunReleasedEntry)
+            .where(eq(invoiceRunReleasedEntry.runId, run.id))
+        )
+          .map((r) => r.id)
+          .sort()
+      ).toEqual([...entryIds].sort())
+    }
+  )
 
   it("drops an item deleted in Xero, even when a new one reuses its code", async () => {
     await runSync("manual", 60_000)
