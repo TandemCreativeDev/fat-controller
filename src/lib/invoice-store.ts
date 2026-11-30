@@ -28,14 +28,12 @@ import {
   solidtimeProject,
   solidtimeTimeEntry,
   syncCursor,
-  syncLock,
   syncRun,
-  vForecastSalesInvoice,
   xeroConnection,
   xeroInvoice,
   xeroItem,
 } from "@/db/schema"
-import { addDays, londonDate } from "@/lib/forecast"
+import { londonDate } from "@/lib/forecast"
 import {
   dueDate as dueDateOf,
   groupSeconds,
@@ -47,6 +45,13 @@ import {
   solidtimeTotalOf,
   difference,
 } from "@/lib/invoice"
+import {
+  markCreated,
+  markFailed,
+  settlePendingRuns,
+  withInvoiceLease,
+} from "@/lib/invoice-ledger"
+import { applyReconcileLocked, reconcileReport } from "@/lib/reconcile-store"
 import { getSettings } from "@/lib/settings-store"
 import { londonMidnight } from "@/lib/solidtime/records"
 import { retagRun, type RetagResult } from "@/lib/solidtime/tags"
@@ -54,14 +59,12 @@ import {
   getItem,
   isRejection,
   listInvoicesByNumberPrefix,
-  listInvoicesByReference,
   postDraftInvoice,
 } from "@/lib/xero/invoices"
 
 const D = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_HALF_UP })
 
 const WRITE_SCOPE = "accounting.invoices"
-const LEASE_MINUTES = 5
 const MS = 1
 
 export type ProblemKind =
@@ -82,12 +85,9 @@ export type ProblemKind =
 
 export type Problem = { kind: ProblemKind; message: string }
 
-export type Warning = {
-  kind: "logged_late"
-  count: number
-  hours: string
-  message: string
-}
+export type Warning =
+  | { kind: "logged_late"; count: number; hours: string; message: string }
+  | { kind: "flagged_invoices"; count: number; message: string }
 
 export type PreviewLine = {
   description: string
@@ -120,12 +120,6 @@ export type InvoicePreview = {
 }
 
 const rawRateSchema = z.looseObject({ billable_rate: z.number().nullish() })
-
-const isLive = (status: string) => status !== "DELETED" && status !== "VOIDED"
-
-/** The instant just before the next London day starts. */
-const endOfLondonDay = (date: string) =>
-  new Date(londonMidnight(addDays(date, 1)).getTime() - MS)
 
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
 
@@ -199,7 +193,7 @@ export async function previewInvoice(
     [connection],
     [item],
     [lastRun],
-    [lastInvoice],
+    flagged,
     xeroNumbers,
     runNumbers,
     syncedAt,
@@ -220,14 +214,11 @@ export async function previewInvoice(
           inArray(invoiceRun.status, ["created", "tagged"])
         )
       ),
-    prefix
-      ? db
-          .select({ date: max(vForecastSalesInvoice.invoiceDate) })
-          .from(vForecastSalesInvoice)
-          .where(
-            sql`starts_with(${vForecastSalesInvoice.invoiceNumber}, ${prefix})`
-          )
-      : Promise.resolve([{ date: null }]),
+    reconcileReport(projectId).then((r) =>
+      r
+        .flatMap((p) => p.rows)
+        .filter((row) => row.outcome === "flagged" && !row.recorded)
+    ),
     prefix
       ? db
           .select({
@@ -247,8 +238,9 @@ export async function previewInvoice(
   ])
 
   const fromRun = lastRun?.at ?? null
-  const fromInvoice = lastInvoice?.date
-    ? endOfLondonDay(lastInvoice.date)
+  // An invoice that could not be matched has no run, so its own sent time stands in.
+  const fromInvoice = flagged.length
+    ? new Date(Math.max(...flagged.map((f) => f.sentAt.getTime())))
     : null
   const startDate = settings.forecast_start_date
   const cutoff =
@@ -394,6 +386,20 @@ export async function previewInvoice(
   )
 
   const existing = [...xeroNumbers, ...runNumbers]
+  const warnings: Warning[] = []
+  if (late[0].count > 0)
+    warnings.push({
+      kind: "logged_late",
+      count: late[0].count,
+      hours: hoursOf(late[0].seconds),
+      message: `${late[0].count} ${late[0].count === 1 ? "entry" : "entries"} (${hoursOf(late[0].seconds)} hours) logged after an invoice passed ${late[0].count === 1 ? "it is" : "them are"} not on any invoice.`,
+    })
+  if (flagged.length > 0)
+    warnings.push({
+      kind: "flagged_invoices",
+      count: flagged.length,
+      message: `${flagged.length} ${flagged.length === 1 ? "invoice" : "invoices"} under this code could not be matched to time entries, so ${flagged.length === 1 ? "its time is" : "their time is"} not in the ledger.`,
+    })
   const body = {
     projectId,
     projectName: proj.name,
@@ -419,17 +425,7 @@ export async function previewInvoice(
         ? null
         : difference(priced.totalGbp, solidtimeTotalGbp),
     entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
-    warnings:
-      late[0].count > 0
-        ? [
-            {
-              kind: "logged_late" as const,
-              count: late[0].count,
-              hours: hoursOf(late[0].seconds),
-              message: `${late[0].count} ${late[0].count === 1 ? "entry" : "entries"} (${hoursOf(late[0].seconds)} hours) logged after an invoice passed ${late[0].count === 1 ? "it is" : "them are"} not on any invoice.`,
-            },
-          ]
-        : [],
+    warnings,
     problems,
   }
   const fingerprint = createHash("sha256")
@@ -467,49 +463,6 @@ const refuse = (
   runId?: string
 ): CreateResult => ({ ok: false, reason, message, runId })
 
-async function markFailed(runId: string, error: string) {
-  await db.transaction(async (tx) => {
-    await tx
-      .update(invoiceRun)
-      .set({ status: "failed", error, xeroInvoiceNumber: null })
-      .where(eq(invoiceRun.id, runId))
-    await tx.delete(invoiceRunEntry).where(eq(invoiceRunEntry.runId, runId))
-  })
-}
-
-async function markCreated(runId: string, xeroId: string, number: string) {
-  await db
-    .update(invoiceRun)
-    .set({
-      status: "created",
-      xeroInvoiceId: xeroId,
-      xeroInvoiceNumber: number,
-      error: null,
-    })
-    .where(eq(invoiceRun.id, runId))
-}
-
-/** A pending run's invoice exists in Xero or it doesn't: look it up by the run id it was sent as, and tag a found one's entries. */
-async function settlePendingRuns() {
-  const pending = await db
-    .select({ id: invoiceRun.id, number: invoiceRun.xeroInvoiceNumber })
-    .from(invoiceRun)
-    .where(eq(invoiceRun.status, "pending"))
-  for (const run of pending) {
-    const live = (await listInvoicesByReference(run.id)).find((i) =>
-      isLive(i.status)
-    )
-    if (live) {
-      await markCreated(run.id, live.id, live.number ?? run.number!)
-      await retagRun(run.id).catch(() => undefined)
-    } else
-      await markFailed(
-        run.id,
-        "Left pending, and no invoice with this reference exists in Xero."
-      )
-  }
-}
-
 async function createLocked(
   projectId: string,
   until: Date,
@@ -517,6 +470,7 @@ async function createLocked(
   actor: Actor
 ): Promise<CreateResult> {
   await settlePendingRuns()
+  await applyReconcileLocked()
 
   const preview = await previewInvoice(projectId, until)
   if (preview.fingerprint !== fingerprint)
@@ -634,30 +588,8 @@ export async function createInvoice(
   fingerprint: string,
   actor: Actor
 ): Promise<CreateResult> {
-  const token = randomUUID()
-  const [held] = await db
-    .insert(syncLock)
-    .values({
-      id: "invoice",
-      token,
-      lockedUntil: sql`now() + ${LEASE_MINUTES} * interval '1 minute'`,
-    })
-    .onConflictDoUpdate({
-      target: syncLock.id,
-      set: {
-        token,
-        lockedUntil: sql`now() + ${LEASE_MINUTES} * interval '1 minute'`,
-      },
-      setWhere: sql`${syncLock.lockedUntil} < now()`,
-    })
-    .returning({ id: syncLock.id })
-  if (!held) return refuse("busy", "Another invoice is being created.")
-  try {
-    return await createLocked(projectId, until, fingerprint, actor)
-  } finally {
-    await db
-      .update(syncLock)
-      .set({ lockedUntil: sql`now()` })
-      .where(eq(syncLock.token, token))
-  }
+  const held = await withInvoiceLease(() =>
+    createLocked(projectId, until, fingerprint, actor)
+  )
+  return held ? held.value : refuse("busy", "Another invoice is being created.")
 }

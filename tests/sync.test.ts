@@ -8,6 +8,7 @@ import {
   accountGroup,
   syncCursor,
   syncLock,
+  project,
   syncRun,
   xeroConnection,
   xeroInvoice,
@@ -84,6 +85,7 @@ type Call = {
 }
 let calls: Call[] = []
 let invoicePages: Record<number, unknown[]> = {}
+let histories: Record<string, { Changes: string; DateUTC: string }[]> = {}
 
 function mockXero() {
   calls = []
@@ -100,6 +102,9 @@ function mockXero() {
         ifModifiedSince: headers.get("If-Modified-Since"),
       })
       expect(headers.get("xero-tenant-id")).toBe(TENANT)
+      const history = /^Invoices\/(.+)\/History$/.exec(path)
+      if (history)
+        return Response.json({ HistoryRecords: histories[history[1]] ?? [] })
       const body: Record<string, unknown> = {
         Organisation: {
           Organisations: [
@@ -125,7 +130,7 @@ function mockXero() {
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate sync_lock, xero_connection, sync_cursor, sync_run, xero_invoice, xero_invoice_line, xero_organisation, xero_account, xero_item, account_group, xero_pnl_line, xero_report_snapshot, settings restart identity cascade`
+    sql`truncate sync_lock, project, xero_connection, sync_cursor, sync_run, xero_invoice, xero_invoice_line, xero_organisation, xero_account, xero_item, account_group, xero_pnl_line, xero_report_snapshot, settings restart identity cascade`
   )
   const key = parseKey(env.TOKEN_ENCRYPTION_KEY!)
   await db.insert(xeroConnection).values({
@@ -137,6 +142,7 @@ beforeEach(async () => {
     scopes: "",
   })
   invoicePages = {}
+  histories = {}
   items = [item(1, 100), item(2, 250)]
   mockXero()
 })
@@ -298,6 +304,80 @@ describe("runSync", () => {
     expect(rows.find((r) => r.code === "ITEM-1")?.salesUnitPrice).toBe(
       "120.0000"
     )
+  })
+
+  it("stores each line's item code, and the sent time of a project's invoice once", async () => {
+    await db.insert(project).values({ code: "99-901", name: "Example Build" })
+    const withItem = (n: number, number: string, status = "AUTHORISED") => {
+      const inv = invoice(n, "2026-02-01T10:00:00Z")
+      return {
+        ...inv,
+        InvoiceNumber: number,
+        Status: status,
+        SentToContact: true,
+        LineItems: [{ ...inv.LineItems[0], ItemCode: "DAY" }],
+      }
+    }
+    const sentTwice = withItem(1, "99-901-I01")
+    const unsent = withItem(2, "99-901-I02")
+    const other = withItem(3, "88-801-I01")
+    const draft = withItem(4, "99-901-I03", "DRAFT")
+    // Xero leaves SentToContact out of an invoice it never sent.
+    const neverSent = {
+      ...withItem(5, "99-901-I04", "PAID"),
+      SentToContact: undefined,
+    }
+    invoicePages = { 1: [sentTwice, unsent, other, draft, neverSent] }
+    histories = {
+      [sentTwice.InvoiceID]: [
+        { Changes: "Invoice Sent", DateUTC: ms("2026-02-03T09:00:00Z") },
+        { Changes: "Invoice Sent", DateUTC: ms("2026-02-05T09:00:00Z") },
+      ],
+      [unsent.InvoiceID]: [
+        { Changes: "Invoice Sent", DateUTC: ms("2026-02-03T09:00:00Z") },
+        { Changes: "Invoice Unsent", DateUTC: ms("2026-02-04T09:00:00Z") },
+      ],
+    }
+
+    await runSync("manual", 60_000)
+
+    const stored = await db.select().from(xeroInvoice)
+    const sentAt = (id: string) =>
+      stored.find((i) => i.invoiceId === id)?.sentAt?.toISOString() ?? null
+    expect(sentAt(sentTwice.InvoiceID)).toBe("2026-02-05T09:00:00.000Z")
+    expect(sentAt(unsent.InvoiceID)).toBeNull()
+    expect(
+      (await db.select().from(xeroInvoiceLine)).map((l) => l.itemCode)
+    ).toEqual(["DAY", "DAY", "DAY", "DAY", "DAY"])
+    const asked = (id: string) =>
+      calls.filter((c) => c.path === `Invoices/${id}/History`).length
+    expect(asked(sentTwice.InvoiceID)).toBe(1)
+    expect(asked(unsent.InvoiceID)).toBe(1)
+    expect(asked(other.InvoiceID)).toBe(0)
+    expect(asked(draft.InvoiceID)).toBe(0)
+    expect(asked(neverSent.InvoiceID)).toBe(0)
+
+    mockXero()
+    invoicePages = {
+      1: [
+        {
+          ...sentTwice,
+          Status: "PAID",
+          UpdatedDateUTC: ms("2026-03-01T00:00:00Z"),
+        },
+      ],
+    }
+    await runSync("cron", 60_000)
+
+    expect(asked(sentTwice.InvoiceID)).toBe(0)
+    expect(asked(unsent.InvoiceID)).toBe(1)
+    expect(asked(neverSent.InvoiceID)).toBe(0)
+    const [after] = await db
+      .select()
+      .from(xeroInvoice)
+      .where(eq(xeroInvoice.invoiceId, sentTwice.InvoiceID))
+    expect(after).toMatchObject({ status: "PAID" })
+    expect(after.sentAt?.toISOString()).toBe("2026-02-05T09:00:00.000Z")
   })
 
   it("drops an item deleted in Xero, even when a new one reuses its code", async () => {

@@ -1,0 +1,493 @@
+import { randomUUID } from "node:crypto"
+
+import { eq, sql } from "drizzle-orm"
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { db, pool } from "@/db"
+import {
+  invoiceRun,
+  invoiceRunEntry,
+  project,
+  projectSolidtime,
+  reconcileDecision,
+  solidtimeTimeEntry,
+  user,
+  xeroInvoice,
+  xeroInvoiceLine,
+} from "@/db/schema"
+
+vi.hoisted(() => {
+  process.env.SOLIDTIME_API_URL = "https://solidtime.example.com"
+  process.env.SOLIDTIME_API_TOKEN = "test-token"
+  process.env.SOLIDTIME_ORGANIZATION_ID = "org-1"
+})
+
+const { applyReconcile, reconcileReport, saveReconcileDecision } =
+  await import("@/lib/reconcile-store")
+
+const id = (kind: number, n: number) =>
+  `ffffffff-${String(kind).padStart(4, "0")}-4000-8000-${String(n).padStart(12, "0")}`
+const ST_PROJECT = id(4, 1)
+const ST_SECOND = id(4, 2)
+const ALICE = id(5, 1)
+const DAY_SECONDS = 7.5 * 3600
+
+/** Drizzle wraps the driver error, so the constraint name sits on `cause`. */
+const violates = (constraint: string) => ({ cause: { constraint } })
+
+const stubFetch = vi.fn(async () => new Response("unexpected", { status: 500 }))
+
+let projectId: string
+let directorId: string
+const entryIds = new Map<number, string>()
+
+/** One whole day at 09:00 UTC on the given March 2026 date. */
+async function addDay(
+  date: number,
+  over: Partial<typeof solidtimeTimeEntry.$inferInsert> = {}
+) {
+  const entryId = id(1, date * 10 + entryIds.size)
+  entryIds.set(date, entryId)
+  const start = new Date(Date.UTC(2026, 2, date, 9))
+  await db.insert(solidtimeTimeEntry).values({
+    id: entryId,
+    userId: ALICE,
+    projectId: ST_PROJECT,
+    start,
+    end: new Date(start.getTime() + DAY_SECONDS * 1000),
+    durationSeconds: DAY_SECONDS,
+    billable: true,
+    type: "work",
+    raw: {},
+    ...over,
+  })
+  return entryId
+}
+const entry = (date: number) => entryIds.get(date)!
+
+let invoiceCount = 0
+async function addInvoice(o: {
+  number: string
+  sentOn: number
+  days: string
+  status?: string
+  subTotal?: string
+}) {
+  const invoiceId = id(2, ++invoiceCount)
+  await db.insert(xeroInvoice).values({
+    invoiceId,
+    type: "ACCREC",
+    invoiceNumber: o.number,
+    date: `2026-03-${String(o.sentOn).padStart(2, "0")}`,
+    status: o.status ?? "AUTHORISED",
+    subTotal: o.subTotal ?? "1200.00",
+    sentAt: new Date(Date.UTC(2026, 2, o.sentOn, 17)),
+    raw: {},
+  })
+  await db.insert(xeroInvoiceLine).values({
+    lineItemId: randomUUID(),
+    invoiceId,
+    description: "Development",
+    itemCode: "DAY",
+    quantity: o.days,
+  })
+  return invoiceId
+}
+
+const reconciledRuns = () =>
+  db.select().from(invoiceRun).where(eq(invoiceRun.source, "reconciled"))
+const entriesOf = async (runId: string) =>
+  (
+    await db
+      .select({ id: invoiceRunEntry.timeEntryId })
+      .from(invoiceRunEntry)
+      .where(eq(invoiceRunEntry.runId, runId))
+  )
+    .map((r) => r.id)
+    .sort()
+const ids = (...dates: number[]) => dates.map(entry).sort()
+const counts = async () => ({
+  runs: (await db.select().from(invoiceRun)).length,
+  entries: (await db.select().from(invoiceRunEntry)).length,
+})
+
+beforeEach(async () => {
+  await db.execute(
+    sql`truncate reconcile_decision, invoice_run, invoice_run_entry, project, project_solidtime, solidtime_time_entry, xero_invoice, xero_invoice_line, xero_item, sync_lock, settings, "user" restart identity cascade`
+  )
+  entryIds.clear()
+  invoiceCount = 0
+  stubFetch.mockClear()
+  vi.stubGlobal("fetch", stubFetch)
+  const [p] = await db
+    .insert(project)
+    .values({ code: "99-901", name: "Example Build", xeroItemCode: "DAY" })
+    .returning({ id: project.id })
+  projectId = p.id
+  await db
+    .insert(projectSolidtime)
+    .values({ solidtimeProjectId: ST_PROJECT, projectId })
+  const [u] = await db
+    .insert(user)
+    .values({
+      id: "director-1",
+      name: "Director",
+      email: "director@example.com",
+      emailVerified: true,
+    })
+    .returning({ id: user.id })
+  directorId = u.id
+})
+
+afterAll(async () => {
+  vi.unstubAllGlobals()
+  await pool.end()
+})
+
+/** Nine days from 2 to 10 March, split across three invoices of three days. */
+async function seedThree() {
+  for (let d = 2; d <= 10; d++) await addDay(d)
+  const first = await addInvoice({ number: "99-901-I01", sentOn: 4, days: "3" })
+  const second = await addInvoice({
+    number: "99-901-I02",
+    sentOn: 7,
+    days: "3",
+  })
+  const third = await addInvoice({
+    number: "99-901-I03",
+    sentOn: 10,
+    days: "3",
+  })
+  return { first, second, third }
+}
+
+describe("applyReconcile", () => {
+  it("records each matched invoice once as a reconciled run, and a second apply writes nothing", async () => {
+    const { first, second, third } = await seedThree()
+
+    expect(await applyReconcile()).toMatchObject({
+      status: "done",
+      recorded: 3,
+      removed: 0,
+    })
+
+    const runs = await reconciledRuns()
+    expect(runs).toHaveLength(3)
+    const byInvoice = new Map(runs.map((r) => [r.xeroInvoiceId, r]))
+    expect(await entriesOf(byInvoice.get(first)!.id)).toEqual(ids(2, 3, 4))
+    expect(await entriesOf(byInvoice.get(second)!.id)).toEqual(ids(5, 6, 7))
+    expect(await entriesOf(byInvoice.get(third)!.id)).toEqual(ids(8, 9, 10))
+    expect(byInvoice.get(first)).toMatchObject({
+      status: "created",
+      xeroInvoiceNumber: "99-901-I01",
+      totalGbp: "1200.00",
+      projectId,
+    })
+    expect(byInvoice.get(first)!.cutoffAt).toEqual(
+      new Date("2026-03-04T17:00:00Z")
+    )
+    const before = await counts()
+    const ids1 = runs.map((r) => r.id).sort()
+
+    expect(await applyReconcile()).toMatchObject({ recorded: 0, removed: 0 })
+
+    expect(await counts()).toEqual(before)
+    expect((await reconciledRuns()).map((r) => r.id).sort()).toEqual(ids1)
+    expect(stubFetch).not.toHaveBeenCalled()
+  })
+
+  it("counts an entry that is not billable, and every Solidtime project under the code", async () => {
+    await addDay(2, { billable: false })
+    await addDay(3)
+    await db
+      .insert(projectSolidtime)
+      .values({ solidtimeProjectId: ST_SECOND, projectId })
+    await addDay(4, { projectId: ST_SECOND })
+    await addDay(5, { projectId: id(4, 3) })
+    const invoice = await addInvoice({
+      number: "99-901-I01",
+      sentOn: 6,
+      days: "3",
+    })
+
+    await applyReconcile()
+
+    const [run] = await reconciledRuns()
+    expect(run.xeroInvoiceId).toBe(invoice)
+    expect(await entriesOf(run.id)).toEqual(ids(2, 3, 4))
+  })
+
+  it("writes no run for a flagged invoice, and a window decision turns it into one", async () => {
+    for (let d = 2; d <= 10; d++) await addDay(d)
+    const first = await addInvoice({
+      number: "99-901-I01",
+      sentOn: 4,
+      days: "5",
+    })
+    const second = await addInvoice({
+      number: "99-901-I02",
+      sentOn: 10,
+      days: "6",
+    })
+
+    await applyReconcile()
+
+    let runs = await reconciledRuns()
+    expect(runs.map((r) => r.xeroInvoiceId)).toEqual([second])
+    const [flagged] = (await reconcileReport(projectId))[0].rows
+    expect(flagged).toMatchObject({
+      invoiceId: first,
+      outcome: "flagged",
+      reason: "days differ",
+      recorded: false,
+      figure: { invoiced: "5.0000", tracked: "3.0000" },
+    })
+    const stale = runs[0].id
+
+    const result = await saveReconcileDecision(
+      first,
+      { kind: "window", from: "2026-03-02", to: "2026-03-04" },
+      directorId
+    )
+
+    expect(result).toMatchObject({ status: "done", recorded: 2, removed: 1 })
+    runs = await reconciledRuns()
+    const byInvoice = new Map(runs.map((r) => [r.xeroInvoiceId, r]))
+    expect(await entriesOf(byInvoice.get(first)!.id)).toEqual(ids(2, 3, 4))
+    expect(await entriesOf(byInvoice.get(second)!.id)).toEqual(
+      ids(5, 6, 7, 8, 9, 10)
+    )
+    expect(byInvoice.get(second)!.id).not.toBe(stale)
+    expect(await applyReconcile()).toMatchObject({ recorded: 0, removed: 0 })
+  })
+
+  it("rebuilds later invoices from the new boundary when a decision moves it", async () => {
+    for (let d = 2; d <= 10; d++) await addDay(d)
+    const first = await addInvoice({
+      number: "99-901-I01",
+      sentOn: 4,
+      days: "5",
+    })
+    const second = await addInvoice({
+      number: "99-901-I02",
+      sentOn: 10,
+      days: "4",
+    })
+    await applyReconcile()
+    expect(await reconciledRuns()).toEqual([])
+
+    await saveReconcileDecision(
+      first,
+      { kind: "window", from: "2026-03-02", to: "2026-03-06" },
+      directorId
+    )
+
+    const byInvoice = new Map(
+      (await reconciledRuns()).map((r) => [r.xeroInvoiceId, r])
+    )
+    expect(await entriesOf(byInvoice.get(first)!.id)).toEqual(
+      ids(2, 3, 4, 5, 6)
+    )
+    expect(await entriesOf(byInvoice.get(second)!.id)).toEqual(ids(7, 8, 9, 10))
+  })
+
+  it("deletes a run a later decision made out of date, and rebuilds the rest", async () => {
+    const { first, second, third } = await seedThree()
+    await applyReconcile()
+    expect(await reconciledRuns()).toHaveLength(3)
+
+    const result = await saveReconcileDecision(
+      first,
+      { kind: "skip" },
+      directorId
+    )
+
+    expect(result).toMatchObject({ status: "done", recorded: 2, removed: 3 })
+    const runs = await reconciledRuns()
+    const byInvoice = new Map(runs.map((r) => [r.xeroInvoiceId, r]))
+    expect([...byInvoice.keys()].sort()).toEqual([first, third].sort())
+    expect(await entriesOf(byInvoice.get(first)!.id)).toEqual([])
+    expect(await entriesOf(byInvoice.get(third)!.id)).toEqual(ids(8, 9, 10))
+    const rows = (await reconcileReport(projectId))[0].rows
+    expect(rows.map((r) => [r.invoiceId, r.outcome])).toEqual([
+      [first, "resolved"],
+      [second, "flagged"],
+      [third, "matched"],
+    ])
+  })
+
+  it("leaves a run the app created alone, and never gives its entries to another invoice", async () => {
+    const { first, second } = await seedThree()
+    const manual = randomUUID()
+    await db.insert(invoiceRun).values({
+      id: manual,
+      projectId,
+      windowFrom: new Date("2026-03-01T00:00:00Z"),
+      windowTo: new Date("2026-03-04T17:00:00Z"),
+      cutoffAt: new Date("2026-03-04T17:00:00Z"),
+      status: "created",
+      source: "manual",
+      xeroInvoiceId: first,
+      xeroInvoiceNumber: "99-901-I01",
+      totalGbp: "1200.00",
+    })
+    await db.insert(invoiceRunEntry).values(
+      ids(2, 3, 4).map((timeEntryId) => ({
+        runId: manual,
+        timeEntryId,
+        durationSeconds: DAY_SECONDS,
+      }))
+    )
+
+    await applyReconcile()
+
+    const [kept] = await db
+      .select()
+      .from(invoiceRun)
+      .where(eq(invoiceRun.id, manual))
+    expect(kept.source).toBe("manual")
+    expect(await entriesOf(manual)).toEqual(ids(2, 3, 4))
+    const runs = await reconciledRuns()
+    expect(runs.map((r) => r.xeroInvoiceId)).not.toContain(first)
+    expect(runs).toHaveLength(2)
+    const other = runs.find((r) => r.xeroInvoiceId === second)!
+    expect(await entriesOf(other.id)).toEqual(ids(5, 6, 7))
+    expect(
+      (await reconcileReport(projectId))[0].rows.map((r) => [
+        r.invoiceId,
+        r.outcome,
+        r.recorded,
+      ])
+    ).toContainEqual([first, "recorded", true])
+  })
+
+  it("never deletes a scheduled or manual run, whatever a decision says", async () => {
+    const { first } = await seedThree()
+    await applyReconcile()
+    const scheduled = randomUUID()
+    await db.insert(invoiceRun).values({
+      id: scheduled,
+      projectId,
+      windowFrom: new Date("2026-03-10T17:00:00Z"),
+      windowTo: new Date("2026-03-12T17:00:00Z"),
+      cutoffAt: new Date("2026-03-12T17:00:00Z"),
+      status: "created",
+      source: "scheduled",
+      xeroInvoiceId: randomUUID(),
+      xeroInvoiceNumber: "99-901-I04",
+      totalGbp: "10.00",
+    })
+
+    await saveReconcileDecision(first, { kind: "skip" }, directorId)
+
+    expect(
+      (await db.select().from(invoiceRun).where(eq(invoiceRun.id, scheduled)))
+        .length
+    ).toBe(1)
+  })
+
+  it("ignores a draft until it is authorised", async () => {
+    for (let d = 2; d <= 4; d++) await addDay(d)
+    await addInvoice({
+      number: "99-901-I01",
+      sentOn: 4,
+      days: "3",
+      status: "DRAFT",
+    })
+
+    await applyReconcile()
+
+    expect(await reconciledRuns()).toHaveLength(0)
+  })
+
+  it("is busy while another create or reconcile holds the lease", async () => {
+    await db.execute(
+      sql`insert into sync_lock (id, token, locked_until) values ('invoice', gen_random_uuid(), now() + interval '1 minute')`
+    )
+    expect(await applyReconcile()).toEqual({ status: "busy" })
+  })
+})
+
+describe("reconcile_decision", () => {
+  let invoiceId: string
+  beforeEach(async () => {
+    invoiceId = await addInvoice({ number: "99-901-I01", sentOn: 4, days: "3" })
+  })
+
+  it("needs both dates for a window, and none for any other kind", async () => {
+    await expect(
+      db
+        .insert(reconcileDecision)
+        .values({ xeroInvoiceId: invoiceId, kind: "window" })
+    ).rejects.toMatchObject(violates("reconcile_decision_window_dates"))
+    await expect(
+      db.insert(reconcileDecision).values({
+        xeroInvoiceId: invoiceId,
+        kind: "window",
+        windowFrom: "2026-03-01",
+      })
+    ).rejects.toMatchObject(violates("reconcile_decision_window_dates"))
+    await expect(
+      db.insert(reconcileDecision).values({
+        xeroInvoiceId: invoiceId,
+        kind: "skip",
+        windowFrom: "2026-03-01",
+        windowTo: "2026-03-02",
+      })
+    ).rejects.toMatchObject(violates("reconcile_decision_window_dates"))
+
+    await db
+      .insert(reconcileDecision)
+      .values({ xeroInvoiceId: invoiceId, kind: "lump_sum" })
+    await db.delete(reconcileDecision)
+    await db.insert(reconcileDecision).values({
+      xeroInvoiceId: invoiceId,
+      kind: "window",
+      windowFrom: "2026-03-01",
+      windowTo: "2026-03-02",
+    })
+  })
+
+  it("refuses a window that ends before it starts, and accepts a single day", async () => {
+    await expect(
+      db.insert(reconcileDecision).values({
+        xeroInvoiceId: invoiceId,
+        kind: "window",
+        windowFrom: "2026-03-05",
+        windowTo: "2026-03-04",
+      })
+    ).rejects.toMatchObject(violates("reconcile_decision_window_order"))
+
+    await db.insert(reconcileDecision).values({
+      xeroInvoiceId: invoiceId,
+      kind: "window",
+      windowFrom: "2026-03-04",
+      windowTo: "2026-03-04",
+    })
+  })
+
+  it("keeps the decision when the director is deleted, and goes with its invoice", async () => {
+    await db.insert(reconcileDecision).values({
+      xeroInvoiceId: invoiceId,
+      kind: "skip",
+      decidedBy: directorId,
+    })
+    await db.delete(user).where(eq(user.id, directorId))
+    const [kept] = await db.select().from(reconcileDecision)
+    expect(kept.decidedBy).toBeNull()
+
+    await db.delete(xeroInvoice).where(eq(xeroInvoice.invoiceId, invoiceId))
+    expect(await db.select().from(reconcileDecision)).toHaveLength(0)
+  })
+
+  it("rejects an answer the schema does not allow before it reaches the database", async () => {
+    await expect(
+      saveReconcileDecision(
+        invoiceId,
+        { kind: "window", from: "2026-03-05", to: "2026-03-04" },
+        directorId
+      )
+    ).rejects.toThrow()
+    expect(await db.select().from(reconcileDecision)).toHaveLength(0)
+  })
+})

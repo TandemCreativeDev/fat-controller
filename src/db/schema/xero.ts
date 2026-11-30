@@ -149,6 +149,8 @@ export const xeroInvoice = pgTable(
     currencyCode: text("currency_code"),
     currencyRate: rate("currency_rate"),
     fullyPaidOnDate: date("fully_paid_on_date"),
+    /** When Xero last recorded the invoice as sent; null until its history says so. Never overwritten by the sync. */
+    sentAt: tstz("sent_at"),
     updatedAt: tstz("updated_at"),
     raw: jsonb("raw").notNull(),
   },
@@ -166,6 +168,8 @@ export const xeroInvoiceLine = pgTable(
       .notNull()
       .references(() => xeroInvoice.invoiceId, { onDelete: "cascade" }),
     description: text("description"),
+    /** The Xero item the line bills; null for a free-text line. */
+    itemCode: text("item_code"),
     accountCode: text("account_code"),
     quantity: numeric("quantity", { precision: 18, scale: 4 }),
     unitAmount: numeric("unit_amount", { precision: 18, scale: 4 }),

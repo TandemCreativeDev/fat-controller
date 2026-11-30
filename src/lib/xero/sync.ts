@@ -3,10 +3,13 @@ import "server-only"
 import { randomUUID } from "node:crypto"
 
 import {
+  and,
+  asc,
   desc,
   eq,
   getColumns,
   inArray,
+  isNull,
   notInArray,
   sql,
   type InferInsertModel,
@@ -61,19 +64,21 @@ type Resource<S extends z.ZodType> = {
 
 const resource = <S extends z.ZodType>(r: Resource<S>) => r
 
-/** Upsert rows, overwriting every non-key column from the incoming row. */
+/** Upsert rows, overwriting every non-key column from the incoming row except those in `keep`. */
 async function upsert<T extends PgTable>(
   tx: Tx,
   table: T,
   target: PgColumn,
-  rows: InferInsertModel<T>[]
+  rows: InferInsertModel<T>[],
+  keep: PgColumn[] = []
 ) {
   if (rows.length === 0) return
+  const kept = new Set([target.name, ...keep.map((c) => c.name)])
   const set: Record<string, SQL> = {}
   for (const [prop, col] of Object.entries(
     getColumns(table) as Record<string, PgColumn>
   )) {
-    if (col.name !== target.name) set[prop] = sql.raw(`excluded."${col.name}"`)
+    if (!kept.has(col.name)) set[prop] = sql.raw(`excluded."${col.name}"`)
   }
   // Generic over tables, so drizzle can't check the shapes here; callers pass typed rows.
   await tx
@@ -183,7 +188,8 @@ export const RESOURCES = [
         tx,
         xeroInvoice,
         xeroInvoice.invoiceId,
-        mapped.map((m) => m.invoice)
+        mapped.map((m) => m.invoice),
+        [xeroInvoice.sentAt]
       )
       const ids = mapped.map((m) => m.invoice.invoiceId)
       if (ids.length)
@@ -371,6 +377,71 @@ async function syncResource(
   return { resource: r.name, rows, calls, complete, error }
 }
 
+/**
+ * Read the history of each authorised or paid sales invoice under an active
+ * project's code that Xero marks as sent but has no sent time yet, and store
+ * when it was sent. An invoice Xero never sent costs no call. Stops starting
+ * invoices at the deadline; the next pass carries on.
+ */
+async function syncInvoiceSentTimes(
+  trigger: "cron" | "manual",
+  deadline: number
+): Promise<StepResult> {
+  const name = "invoice_history"
+  const [run] = await db
+    .insert(syncRun)
+    .values({ trigger, resource: name })
+    .returning({ id: syncRun.id })
+  let rows = 0
+  let calls = 0
+  let complete = false
+  let error: string | undefined
+  try {
+    const due = await db
+      .select({ id: xeroInvoice.invoiceId })
+      .from(xeroInvoice)
+      .where(
+        and(
+          eq(xeroInvoice.type, "ACCREC"),
+          inArray(xeroInvoice.status, ["AUTHORISED", "PAID"]),
+          isNull(xeroInvoice.sentAt),
+          sql`${xeroInvoice.raw}->>'SentToContact' = 'true'`,
+          sql`exists (select 1 from project p where p.active and p.code is not null and starts_with(upper(${xeroInvoice.invoiceNumber}), upper(p.code) || '-I'))`
+        )
+      )
+      .orderBy(asc(xeroInvoice.date), asc(xeroInvoice.invoiceId))
+    complete = true
+    for (const { id } of due) {
+      if (Date.now() >= deadline) {
+        complete = false
+        break
+      }
+      const sentAt = rec.sentAtFromHistory(
+        await xeroGet(`Invoices/${id}/History`, {}, () => calls++)
+      )
+      if (sentAt) {
+        await db
+          .update(xeroInvoice)
+          .set({ sentAt })
+          .where(eq(xeroInvoice.invoiceId, id))
+        rows++
+      }
+    }
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err)
+  }
+  await db
+    .update(syncRun)
+    .set({
+      finishedAt: new Date(),
+      rowsChanged: rows,
+      apiCalls: calls,
+      error: error ?? null,
+    })
+    .where(eq(syncRun.id, run.id))
+  return { resource: name, rows, calls, complete: complete && !error, error }
+}
+
 export type SyncResult =
   | { status: "busy" }
   | { status: "done" | "partial" | "failed"; steps: StepResult[] }
@@ -399,18 +470,27 @@ export async function runSync(
   if (!held) return { status: "busy" }
   try {
     const steps: StepResult[] = []
+    let halted = false
     for (const r of RESOURCES) {
       if (Date.now() >= deadline) break
       const step = await syncResource(r, trigger, deadline)
       steps.push(step)
       // Auth failures and the daily limit stop the whole run; other errors skip to the next resource.
-      if (step.error && /token|not connected|daily API limit/i.test(step.error))
+      if (
+        step.error &&
+        /token|not connected|daily API limit/i.test(step.error)
+      ) {
+        halted = true
         break
+      }
     }
+    // Sent times come from each invoice's own history, so they follow the invoices.
+    if (!halted && steps.length === RESOURCES.length && Date.now() < deadline)
+      steps.push(await syncInvoiceSentTimes(trigger, deadline))
     await ensureAccountGroups()
     const xeroFailed = steps.some((s) => s.error)
     const allComplete =
-      steps.length === RESOURCES.length && steps.every((s) => s.complete)
+      steps.length === RESOURCES.length + 1 && steps.every((s) => s.complete)
     // Everything the forecast adds runs once Xero has nothing more to page through.
     const extra =
       allComplete || xeroFailed

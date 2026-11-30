@@ -23,6 +23,7 @@ import {
   snapshotRows,
 } from "@/lib/forecast"
 import { loadForecastInput } from "@/lib/forecast-store"
+import { applyReconcile } from "@/lib/reconcile-store"
 import { getSettings } from "@/lib/settings-store"
 import { solidtimeConfigured, syncSolidtime } from "@/lib/solidtime/sync"
 import { xeroGet } from "@/lib/xero/client"
@@ -218,6 +219,9 @@ export async function runForecastSteps(
         return rows
       })
     )
+  const solidtimeUpToDate = !steps.some(
+    (s) => s.resource === "solidtime" && s.error
+  )
   // Holidays change rarely and the last copy stays good, so a failure isn't one for the run.
   steps.push(await step(trigger, "bank_holidays", true, syncBankHolidays))
   if (xeroUpToDate) {
@@ -231,6 +235,14 @@ export async function runForecastSteps(
         writeForecastSnapshot()
       )
     )
+    // Past invoices are matched to time entries, so both Xero and Solidtime must be current.
+    if (solidtimeUpToDate)
+      steps.push(
+        await step(trigger, "invoice_reconcile", false, async () => {
+          const result = await applyReconcile()
+          return result.status === "done" ? result.recorded + result.removed : 0
+        })
+      )
   }
   return steps
 }
