@@ -519,15 +519,18 @@ export const contractorColour = (result: Ready, name: string): string => {
   return slot < 0 ? NEUTRAL_COLOUR : seriesColour(slot)
 }
 
+/** The label a bill's card shows: Entered, Calculated or Forecast. */
+export const billCardKind = (
+  today: string,
+  bill: Pick<BillPlan, "id" | "periodEnd">
+): BillCard["kind"] =>
+  bill.id ? "entered" : bill.periodEnd < today ? "calculated" : "forecast"
+
 const billCard = (result: Ready, bill: BillPlan): BillCard => {
   const payOn = bill.paidOn ?? bill.expectedPayOn
   return {
     bill,
-    kind: bill.id
-      ? "entered"
-      : bill.periodEnd < result.today
-        ? "calculated"
-        : "forecast",
+    kind: billCardKind(result.today, bill),
     payOn,
     late: payOn !== null && payOn > bill.dueOn,
     basis: bill.id

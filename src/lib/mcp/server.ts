@@ -11,6 +11,7 @@ import { getAnalysisPackInput } from "@/lib/analysis-pack-store"
 import { getClientMonthGrid, getClientTable } from "@/lib/clients-store"
 import { getCorporationTaxPage, getSetAsidesPage } from "@/lib/ct-store"
 import { buildForecastPack } from "@/lib/forecast-pack"
+import { billCardKind } from "@/lib/forecast-views"
 import { getForecastPackInput, getForecastPage } from "@/lib/forecast-store"
 import { getPeriod } from "@/lib/period-store"
 import { getCostsByAccount, getPnlMonthly } from "@/lib/pnl-store"
@@ -331,7 +332,14 @@ export function createServer(caller: Caller): McpServer {
       // The page's own extras, by the same sections.
       if (want.has("warnings")) out.warnings = page.warnings
       if (want.has("accuracy")) out.accuracy = page.accuracy
-      if (want.has("bills")) out.unlinkedPayments = page.unlinkedPayments
+      if (want.has("bills")) {
+        // The card label the Bills tab shows, beside the engine's source.
+        out.bills = r.bills.map((b) => ({
+          ...b,
+          card: billCardKind(r.today, b),
+        }))
+        out.unlinkedPayments = page.unlinkedPayments
+      }
       if (want.has("reserve_loan"))
         out.reserveRepaymentsByMonth = r.months.map((m) => ({
           month: m.month,
