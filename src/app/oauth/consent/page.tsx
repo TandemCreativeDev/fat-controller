@@ -47,7 +47,7 @@ export default async function ConsentPage({
           </CardTitle>
           <CardDescription>
             {client
-              ? `${client.client_name ?? "An app"} wants read-only access to Tandem's finance data as ${director.name}.`
+              ? `${client.client_name ?? "An app"} wants access to Tandem's finance data as ${director.name}.`
               : "Start connecting again from Claude."}
           </CardDescription>
         </CardHeader>
@@ -57,7 +57,10 @@ export default async function ConsentPage({
               <li>
                 It can read the P&amp;L, cash, forecast, tax and pay data.
               </li>
-              <li>It can&apos;t change anything, and never talks to Xero.</li>
+              <li>
+                It can enter a few small things for you, such as a
+                contractor&apos;s bill. It never talks to Xero.
+              </li>
               <li>You can disconnect it any time in Settings.</li>
             </ul>
             <ConsentButtons />

@@ -66,9 +66,9 @@ export default async function ClaudeSettingsPage() {
         <CardHeader>
           <CardTitle>Connect Claude</CardTitle>
           <CardDescription>
-            Give Claude read-only access to Fat Controller, so you can ask it
-            about the P&amp;L, cash, the forecast, tax and anything else in the
-            books. It can&apos;t change anything and never talks to Xero; its
+            Give Claude access to Fat Controller, so you can ask it about the
+            P&amp;L, cash, the forecast, tax and anything else in the books, and
+            have it do a few fiddly entries for you. It never talks to Xero; its
             numbers are as fresh as the last sync.
           </CardDescription>
         </CardHeader>
@@ -126,6 +126,11 @@ export default async function ClaudeSettingsPage() {
               <li>
                 Its own read-only SQL over the synced Xero data and the
                 app&apos;s tables, for anything else.
+              </li>
+              <li>
+                A few small entries you&apos;d otherwise copy across by hand,
+                such as entering a contractor&apos;s bill from the email it came
+                in. Everything else is changed here.
               </li>
               <li>
                 Ready-made prompts: month so far, dividend check, CT check,

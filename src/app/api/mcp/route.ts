@@ -1,6 +1,7 @@
 import { handleMcp } from "@/lib/mcp/handler"
 
-// The MCP analyst (PLAN.md): read-only tools over Streamable HTTP for Claude,
+// The MCP analyst: tools over Streamable HTTP for Claude, read-only but for a
+// few small entries (WRITE_TOOLS in src/lib/mcp/coverage.ts),
 // behind OAuth. Every request is checked in handleMcp.
 export const dynamic = "force-dynamic"
 

@@ -35,8 +35,16 @@ export const TOOLS = [
   "sync_status",
   "get_analysis_pack",
   "get_forecast_pack",
+  "enter_bill",
 ] as const
 export type ToolName = (typeof TOOLS)[number]
+
+/**
+ * The tools that change anything. Writes are kept to small, fiddly entries a
+ * director would otherwise copy across by hand (such as a bill's exact total
+ * from an email); everything else is changed on the dashboard.
+ */
+export const WRITE_TOOLS = ["enter_bill"] as const satisfies readonly ToolName[]
 
 /** Hidden from the MCP on purpose: the reason is required. */
 type Hidden = { hidden: string }
@@ -47,7 +55,12 @@ type Hidden = { hidden: string }
  */
 export const PAGES: Record<string, readonly ToolName[] | Hidden> = {
   "/": { hidden: "Redirects to /forecast." },
-  "/forecast": ["get_forecast", "get_balances", "get_forecast_pack"],
+  "/forecast": [
+    "get_forecast",
+    "get_balances",
+    "get_forecast_pack",
+    "enter_bill",
+  ],
   "/pnl": ["get_pnl", "get_analysis_pack"],
   "/clients": ["get_clients", "get_aged_debtors"],
   "/staff": ["get_staff_pay", "get_take_home"],

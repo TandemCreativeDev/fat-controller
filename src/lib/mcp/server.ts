@@ -1,18 +1,21 @@
 import "server-only"
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
+import { revalidatePath } from "next/cache"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 
 import { db } from "@/db"
 import { mcpCall } from "@/db/schema"
 import { buildAnalysisPack } from "@/lib/analysis-pack"
+import { BillClash, enterBill } from "@/lib/bill-store"
 import { getAnalysisPackInput } from "@/lib/analysis-pack-store"
 import { getClientMonthGrid, getClientTable } from "@/lib/clients-store"
 import { getCorporationTaxPage, getSetAsidesPage } from "@/lib/ct-store"
 import { buildForecastPack } from "@/lib/forecast-pack"
 import { billCardKind } from "@/lib/forecast-views"
 import { getForecastPackInput, getForecastPage } from "@/lib/forecast-store"
+import { moneyField } from "@/lib/form"
 import { getPeriod } from "@/lib/period-store"
 import { getCostsByAccount, getPnlMonthly } from "@/lib/pnl-store"
 import { getSettings } from "@/lib/settings-store"
@@ -22,6 +25,7 @@ import {
   FORECAST_FIELDS,
   FORECAST_SECTIONS,
   SETTINGS,
+  WRITE_TOOLS,
   isHidden,
   type ToolName,
 } from "./coverage"
@@ -69,7 +73,11 @@ const sqlArgs = {
     .describe("Values for $1, $2…"),
 }
 
-/** Every tool is read-only. Each call is logged; errors go back to the model as text. */
+/**
+ * Tools read, except the few in WRITE_TOOLS: small, fiddly entries a director
+ * would otherwise type in by hand. Each call is logged; errors go back to the
+ * model as text.
+ */
 export function createServer(caller: Caller): McpServer {
   const server = new McpServer(
     { name: "fat-controller", version: "1.0.0" },
@@ -86,7 +94,17 @@ export function createServer(caller: Caller): McpServer {
   ) =>
     server.registerTool(
       name,
-      { description, inputSchema, annotations: { readOnlyHint: true } },
+      {
+        description,
+        inputSchema,
+        annotations: (WRITE_TOOLS as readonly string[]).includes(name)
+          ? {
+              readOnlyHint: false,
+              destructiveHint: false,
+              idempotentHint: true,
+            }
+          : { readOnlyHint: true },
+      },
       (async (args: z.infer<z.ZodObject<S>>) => {
         const started = Date.now()
         let rows: number | undefined
@@ -442,6 +460,66 @@ export function createServer(caller: Caller): McpServer {
       const input = await getForecastPackInput()
       if (!input) throw new ToolError("The forecast isn't set up yet.")
       return { text: asText(buildForecastPack(input), PACK_BYTES) }
+    }
+  )
+
+  // ---------------------------------------------------------------- write
+
+  tool(
+    "enter_bill",
+    "Enter a contractor's real bill on its forecast bill, as editing its card on the Bills tab does. Find the bill in get_forecast (sections: bills) and pass its personId and issuedOn as they are there; the period comes from the forecast bill. Give the real bill's total, and the date on it if that's different. The entered bill replaces the forecast one for its period. Works on an unpaid bill, forecast or already entered; check the figures with the director before calling.",
+    {
+      personId: z.uuid().describe("The bill's personId, from get_forecast"),
+      issuedOn: z.iso
+        .date()
+        .describe("The bill's issuedOn, from get_forecast, YYYY-MM-DD"),
+      amountGbp: moneyField.describe(
+        "The real bill's total in GBP, such as 4250.00"
+      ),
+      billDate: z.iso
+        .date()
+        .optional()
+        .describe("The date on the real bill, if it differs from issuedOn"),
+    },
+    async ({ personId, issuedOn, amountGbp, billDate }) => {
+      const r = (await getForecastPage()).result
+      if (!r || r.blocked)
+        throw new ToolError("The forecast isn't running, so there's no bill.")
+      const bill = r.bills.find(
+        (b) => b.personId === personId && b.issuedOn === issuedOn
+      )
+      if (!bill)
+        throw new ToolError(
+          'No bill for that person issued that day. Use get_forecast with sections ["bills"] to find it.'
+        )
+      if (bill.status !== "unpaid")
+        throw new ToolError(
+          "That bill is already paid. Change it on the dashboard."
+        )
+      try {
+        await enterBill({
+          id: bill.id,
+          personId,
+          issuedOn: billDate ?? issuedOn,
+          periodStart: bill.periodStart,
+          periodEnd: bill.periodEnd,
+          amountGbp,
+        })
+      } catch (e) {
+        if (e instanceof BillClash) throw new ToolError(e.message)
+        throw e
+      }
+      revalidatePath("/forecast")
+      return json({
+        entered: {
+          person: bill.personName,
+          issuedOn: billDate ?? issuedOn,
+          periodStart: bill.periodStart,
+          periodEnd: bill.periodEnd,
+          amountGbp,
+        },
+        was: { card: billCardKind(r.today, bill), amountGbp: bill.amount },
+      })
     }
   )
 

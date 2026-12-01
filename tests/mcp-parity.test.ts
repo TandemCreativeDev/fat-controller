@@ -7,7 +7,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { settingKeys } from "@/lib/settings"
 import { ALLOWED } from "@/lib/mcp/access"
-import { PAGES, SETTINGS, TOOLS, isHidden } from "@/lib/mcp/coverage"
+import {
+  PAGES,
+  SETTINGS,
+  TOOLS,
+  WRITE_TOOLS,
+  isHidden,
+} from "@/lib/mcp/coverage"
 import { DICTIONARY } from "@/lib/mcp/glossary"
 import { createServer } from "@/lib/mcp/server"
 
@@ -58,11 +64,15 @@ describe("MCP parity with the app", () => {
     }
   })
 
-  it("registers exactly the tools in the registry, all read-only", async () => {
+  it("registers exactly the tools in the registry, read-only unless listed as writes", async () => {
     const { tools } = await client.listTools()
     expect(tools.map((t) => t.name)).toEqual([...TOOLS])
-    for (const t of tools)
-      expect(t.annotations?.readOnlyHint, t.name).toBe(true)
+    const writes: readonly string[] = WRITE_TOOLS
+    for (const t of tools) {
+      expect(t.annotations?.readOnlyHint, t.name).toBe(!writes.includes(t.name))
+      if (writes.includes(t.name))
+        expect(t.annotations?.destructiveHint, t.name).toBe(false)
+    }
   })
 
   it("explains every readable table and view in the data dictionary", () => {
