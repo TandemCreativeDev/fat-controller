@@ -1367,9 +1367,10 @@ function forecastBills(
       if (billDate < settings.startDate) continue
       cursor ??= addDays(cutoff(lastFriday(addMonths(m, -1))), 1)
       const periodEnd = cutoff(billDate)
-      // Stored bills up to here move the start of the next period along.
+      // A stored bill whose period reaches into this one covers it, whatever
+      // date it was issued, and moves the start of the next period along.
       for (const s of stored)
-        if (s.issuedOn <= billDate && s.periodEnd >= cursor)
+        if (s.periodStart <= periodEnd && s.periodEnd >= cursor)
           cursor = addDays(s.periodEnd, 1)
       if (stored.some((s) => s.issuedOn === billDate)) continue
       if (cursor > periodEnd) continue

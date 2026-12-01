@@ -964,6 +964,45 @@ describe("contractor bills", () => {
     )
   })
 
+  it("replaces the forecast bill with one entered for its period but issued later", () => {
+    const r = run(
+      baseInput({
+        today: "2026-10-01",
+        settings: { ...baseInput().settings, startDate: "2026-09-01" },
+        projects: [],
+        overrides: [],
+        invoices: [],
+        cash: [],
+        entries: [entry("u-c1", null, "2026-09-10", 7.5)],
+        bills: [
+          {
+            id: "b1",
+            personId: "c1",
+            // September's bill (25 Sep, 22 Aug–18 Sep), sent on the Monday after.
+            issuedOn: "2026-09-28",
+            periodStart: "2026-08-22",
+            periodEnd: "2026-09-18",
+            amountGbp: "300.00",
+            dueOn: "2026-10-28",
+            payOrder: null,
+            plannedPayOn: null,
+            paidOn: null,
+            paidAmountGbp: null,
+            paidByBankTransactionId: null,
+            paidSource: null,
+          },
+        ],
+      })
+    )
+    const september = r.bills.filter(
+      (b) => b.periodStart <= "2026-09-18" && b.periodEnd >= "2026-08-22"
+    )
+    expect(september.map((b) => b.id)).toEqual(["b1"])
+    expect(r.bills.find((b) => b.issuedOn === "2026-10-30")?.periodStart).toBe(
+      "2026-09-19"
+    )
+  })
+
   it("lets a planned date win over the default", () => {
     const stored = {
       id: "b1",
