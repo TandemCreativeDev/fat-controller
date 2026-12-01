@@ -867,7 +867,6 @@ function buildInvoices(
   const setAsideFor = (amount: Dec, cost: Dec) =>
     D.max(penny(rate.times(amount.minus(cost))), ZERO)
 
-  const claimed = new Set<string>()
   const paidInForecast = new Set(
     input.cash
       .filter(
@@ -886,7 +885,6 @@ function buildInvoices(
 
     let previous: string | null = null
     for (const inv of real) {
-      claimed.add(inv.invoiceId)
       const prev: string | null = previous
       previous = inv.invoiceDate
       // An older invoice only matters once money from it lands inside the forecast.
@@ -1123,17 +1121,21 @@ function buildInvoices(
     }
   }
 
-  // Everything left, or dated before tracking began: no contractor cost, full set-aside.
+  // Everything left, or dated before tracking began: no contractor cost, full
+  // set-aside. Any invoice numbered with a project's code belongs to it, such as
+  // a hosting invoice (26-009-H01), but only -I invoices follow its cadence.
   for (const inv of input.invoices) {
     const linkedAlready = out.some((o) => o.invoiceId === inv.invoiceId)
     if (linkedAlready) continue
     const amount = new D(inv.subTotal)
-    const project =
-      claimed.has(inv.invoiceId) && inv.invoiceNumber
-        ? input.projects.find(
-            (p) => p.code && inv.invoiceNumber!.startsWith(`${p.code}-I`)
-          )
-        : undefined
+    const project = inv.invoiceNumber
+      ? input.projects.find(
+          (p) =>
+            p.kind === "client" &&
+            p.code &&
+            inv.invoiceNumber!.startsWith(`${p.code}-`)
+        )
+      : undefined
     out.push({
       key: inv.invoiceId,
       projectId: project?.id ?? null,
@@ -2822,11 +2824,12 @@ function buildWarnings(
   for (const inv of invoices)
     if (
       !inv.linked &&
+      !inv.projectId &&
       (new D(inv.outstanding).gt(0) || unlinkedIds.has(inv.invoiceId))
     )
       warnings.push({
         kind: "invoice_not_linked",
-        message: `Invoice not linked to a project: ${inv.invoiceNumber ?? "no number"}, £${inv.amount}.`,
+        message: `Invoice not linked to a project: ${inv.invoiceNumber ?? "no number"}, £${inv.amount}. Its number doesn't start with any client project's code.`,
       })
 
   const linked = new Set(

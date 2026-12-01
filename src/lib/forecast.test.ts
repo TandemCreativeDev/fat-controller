@@ -693,6 +693,33 @@ describe("invoices", () => {
     expect(r.warnings.map((w) => w.kind)).not.toContain("non_billable_entry")
   })
 
+  it("puts a project's other invoices (such as hosting) under it, outside its cadence", () => {
+    const hosting = {
+      invoiceId: "host",
+      invoiceNumber: "AAA-H01",
+      invoiceDate: "2026-05-10",
+      dueDate: "2026-05-17",
+      subTotal: "250.00",
+      totalTax: "0.00",
+      total: "250.00",
+      outstanding: "250.00",
+    }
+    const without = run(baseInput())
+    const r = run(baseInput({ invoices: [...baseInput().invoices, hosting] }))
+    const inv = r.invoices.find((i) => i.invoiceId === "host")!
+    expect(inv.projectId).toBe("pa")
+    expect(inv.linked).toBe(false)
+    expect(inv.contractorCost).toBe("0.00")
+    expect(inv.setAside).toBe("50.00")
+    expect(r.warnings.map((w) => w.kind)).not.toContain("invoice_not_linked")
+    // The project's own invoices are unchanged.
+    const cadence = (x: typeof r) =>
+      x.invoices
+        .filter((i) => i.invoiceId !== "host")
+        .map((i) => [i.invoiceDate, i.amount, i.contractorCost])
+    expect(cadence(r)).toEqual(cadence(without))
+  })
+
   it("gives an unlinked invoice the full set-aside, with a warning", () => {
     const r = run(
       baseInput({
