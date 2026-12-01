@@ -21,6 +21,14 @@ export class BillClash extends Error {
   }
 }
 
+/** The contractors who can be billed, by name. */
+export async function contractors(): Promise<{ id: string; name: string }[]> {
+  return db
+    .select({ id: person.id, name: person.name })
+    .from(person)
+    .where(eq(person.kind, "contractor"))
+}
+
 async function termsFor(personId: string): Promise<number> {
   const [row] = await db
     .select({ terms: person.billTermsDays })

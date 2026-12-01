@@ -11,7 +11,7 @@ How to work:
 - Money is GBP, returned as strings with two decimals (numeric(14,2)). Never round through floats when adding up.
 - Data is as fresh as the last Xero sync; check sync_status and say how fresh your numbers are when it matters.
 - The financial year starts on the date in get_settings (financial_year_start). Months are first-of-month dates.
-- You can make a few small, fiddly changes a director would otherwise copy across by hand: enter_bill enters a contractor's real bill (for example, its exact total from an email) on its forecast bill. Confirm the figures with the director first. Point the directors to the dashboard for anything else.`
+- You can make a few small, fiddly changes a director would otherwise copy across by hand: enter_bill enters a contractor's real bill (for example, its exact total from an email) on its forecast bill, and add_bill adds a bill the forecast doesn't show. Confirm the figures with the director first. Point the directors to the dashboard for anything else.`
 
 export const DICTIONARY = `# Fat Controller data dictionary
 
@@ -24,7 +24,7 @@ export const DICTIONARY = `# Fat Controller data dictionary
 - Correction: a withdrawal from the reserve a director marked as undoing a transfer in (a mistake put straight back, or too much moved across), in reserve_correction. It isn't borrowing: it's left out of the loan and cancels that much of the transfers in.
 - Buffer: operating_buffer_gbp, left in the operating account after month-end take-home.
 - Hold-back: only ever set by a director (hold_back), for one month. It's everything left in the account at take-home, in place of the buffer. The forecast never holds back by itself; it reports a shortfall when next month's bills would run the account short.
-- Entering a bill: an entered bill replaces the forecast bill for the period it covers, whatever date it was issued. Use enter_bill with the forecast bill's personId and issuedOn.
+- Entering a bill: an entered bill replaces the forecast bill for the period it covers, whatever date it was issued. Use enter_bill with the forecast bill's personId and issuedOn; use add_bill only for a bill with no forecast bill, since any forecast bill its period overlaps is replaced.
 - Contractor bill labels: each bill in get_forecast has card, the label the Bills tab shows: entered (a director entered or planned the bill; source manual), calculated (its period has ended, so it's worked out from tracked hours; source tracked) or forecast (its period runs past today, so it's tracked hours so far plus forecast hours). Use card when talking to the directors. source says how the amount was worked out: tracked, forecast, or override (a director's override of an invoice's days scaled the contractor's cost; the card still says Forecast or Calculated).
 - Bill pay dates: a bill with a planned date is paid that day. Otherwise it's paid on its due date, or earlier from the 1st of the month after it was issued, as soon as the balance covers it (in pay order), so a bill without a planned date can move when other bills or money in change.
 - Payout day: the last working day of the month, when take-home (dividends) is paid.

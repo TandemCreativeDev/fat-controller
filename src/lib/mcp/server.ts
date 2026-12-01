@@ -8,7 +8,7 @@ import { z } from "zod"
 import { db } from "@/db"
 import { mcpCall } from "@/db/schema"
 import { buildAnalysisPack } from "@/lib/analysis-pack"
-import { BillClash, enterBill } from "@/lib/bill-store"
+import { BillClash, contractors, enterBill } from "@/lib/bill-store"
 import { getAnalysisPackInput } from "@/lib/analysis-pack-store"
 import { getClientMonthGrid, getClientTable } from "@/lib/clients-store"
 import { getCorporationTaxPage, getSetAsidesPage } from "@/lib/ct-store"
@@ -519,6 +519,84 @@ export function createServer(caller: Caller): McpServer {
           amountGbp,
         },
         was: { card: billCardKind(r.today, bill), amountGbp: bill.amount },
+      })
+    }
+  )
+
+  tool(
+    "add_bill",
+    "Add a contractor bill that has no forecast bill, as Add another bill on the Bills tab does. Give the contractor's name (as in get_forecast's contractors), the date on the bill, the period of work it covers, and its total. Any forecast bill whose period overlaps is replaced by this one, so for a bill the forecast already shows, use enter_bill instead. Check the figures with the director before calling.",
+    {
+      person: z
+        .string()
+        .min(1)
+        .describe("The contractor's name, as in get_forecast's contractors"),
+      issuedOn: z.iso.date().describe("The date on the bill, YYYY-MM-DD"),
+      periodStart: z.iso
+        .date()
+        .describe("First day of work the bill covers, YYYY-MM-DD"),
+      periodEnd: z.iso
+        .date()
+        .describe("Last day of work the bill covers, YYYY-MM-DD"),
+      amountGbp: moneyField.describe(
+        "The bill's total in GBP, such as 4250.00"
+      ),
+    },
+    async ({ person: name, issuedOn, periodStart, periodEnd, amountGbp }) => {
+      if (periodStart > periodEnd)
+        throw new ToolError("The period can't end before it starts.")
+      const all = await contractors()
+      const match = all.filter(
+        (p) => p.name.trim().toLowerCase() === name.trim().toLowerCase()
+      )
+      if (match.length !== 1)
+        throw new ToolError(
+          `No single contractor called "${name}". Contractors: ${all
+            .map((p) => p.name)
+            .sort()
+            .join(", ")}.`
+        )
+      const [who] = match
+      const r = (await getForecastPage()).result
+      const overlapping =
+        r && !r.blocked
+          ? r.bills.filter(
+              (b) =>
+                b.personId === who.id &&
+                b.periodStart <= periodEnd &&
+                b.periodEnd >= periodStart
+            )
+          : []
+      try {
+        await enterBill({
+          id: null,
+          personId: who.id,
+          issuedOn,
+          periodStart,
+          periodEnd,
+          amountGbp,
+        })
+      } catch (e) {
+        if (e instanceof BillClash) throw new ToolError(e.message)
+        throw e
+      }
+      revalidatePath("/forecast")
+      return json({
+        added: {
+          person: who.name,
+          issuedOn,
+          periodStart,
+          periodEnd,
+          amountGbp,
+        },
+        // Forecast bills this one now replaces, and entered ones it overlaps.
+        overlapping: overlapping.map((b) => ({
+          issuedOn: b.issuedOn,
+          periodStart: b.periodStart,
+          periodEnd: b.periodEnd,
+          amountGbp: b.amount,
+          card: billCardKind(r && !r.blocked ? r.today : "", b),
+        })),
       })
     }
   )
