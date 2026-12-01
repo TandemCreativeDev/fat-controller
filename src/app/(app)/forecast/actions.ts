@@ -15,13 +15,13 @@ import {
   forecastOverride,
   holdBack,
   invoiceExpectation,
-  person,
   reserveCorrection,
   reserveRepayment,
   runningCostFixed,
   runningCostOneOff,
 } from "@/db/schema"
-import { addDays, londonDate } from "@/lib/forecast"
+import { BillClash, ensureBill, enterBill } from "@/lib/bill-store"
+import { londonDate } from "@/lib/forecast"
 import {
   firstError,
   moneyField,
@@ -268,45 +268,21 @@ const billFields = {
   amountGbp: moneyField,
 }
 
-/**
- * The stored bill for a person and bill date. A calculated bill isn't stored yet,
- * so acting on one saves it at its current figures, as if it had been entered.
- */
-async function ensureBill(v: {
-  personId: string
-  issuedOn: string
-  periodStart: string
-  periodEnd: string
-  amountGbp: string
-}) {
-  const [row] = await db
-    .select({ terms: person.billTermsDays })
-    .from(person)
-    .where(eq(person.id, v.personId))
-  if (!row) throw new Error("Unknown person")
-  const [bill] = await db
-    .insert(contractorBill)
-    .values({ ...v, dueOn: addDays(v.issuedOn, row.terms) })
-    .onConflictDoUpdate({
-      target: [contractorBill.personId, contractorBill.issuedOn],
-      set: {
-        periodStart: v.periodStart,
-        periodEnd: v.periodEnd,
-        amountGbp: v.amountGbp,
-        dueOn: addDays(v.issuedOn, row.terms),
-      },
-    })
-    .returning({ id: contractorBill.id })
-  return bill.id
-}
-
 const billForm = z
-  .object(billFields)
+  .object({
+    ...billFields,
+    id: optionalUuid,
+    payOrder: optionalInt,
+    plannedPayOn: optionalDate,
+  })
   .refine((b) => b.periodStart <= b.periodEnd, {
     message: "The period can't end before it starts",
   })
 
-/** Entering a bill replaces the forecast one for the same person and bill date. */
+/**
+ * Enter a bill, from its card or as another bill. An entered bill replaces the
+ * forecast one for the period it covers.
+ */
 export async function saveBill(
   _prev: FormState,
   data: FormData
@@ -314,30 +290,12 @@ export async function saveBill(
   await requireDirector()
   const parsed = billForm.safeParse(form(data))
   if (!parsed.success) return { ok: false, message: firstError(parsed.error) }
-  await ensureBill(parsed.data)
-  refresh()
-  return saved
-}
-
-const planForm = z.object({
-  ...billFields,
-  payOrder: optionalInt,
-  plannedPayOn: optionalDate,
-})
-
-export async function planBill(
-  _prev: FormState,
-  data: FormData
-): Promise<FormState> {
-  await requireDirector()
-  const parsed = planForm.safeParse(form(data))
-  if (!parsed.success) return { ok: false, message: firstError(parsed.error) }
-  const { payOrder, plannedPayOn, ...bill } = parsed.data
-  const id = await ensureBill(bill)
-  await db
-    .update(contractorBill)
-    .set({ payOrder, plannedPayOn })
-    .where(eq(contractorBill.id, id))
+  try {
+    await enterBill(parsed.data)
+  } catch (e) {
+    if (e instanceof BillClash) return { ok: false, message: e.message }
+    throw e
+  }
   refresh()
   return saved
 }

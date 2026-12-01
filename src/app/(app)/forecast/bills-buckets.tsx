@@ -29,13 +29,7 @@ import {
   formatPence,
 } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import {
-  deleteBill,
-  markBillPaid,
-  planBill,
-  saveBill,
-  unmatchBill,
-} from "./actions"
+import { deleteBill, markBillPaid, saveBill, unmatchBill } from "./actions"
 
 type Payment = {
   bankTransactionId: string
@@ -56,41 +50,75 @@ function BillIdentity({ bill }: { bill: BillPlan }) {
   )
 }
 
-function PlanForm({ bill }: { bill: BillPlan }) {
+/** The bill's details, prefilled from the card: saving enters it in the forecast's place. */
+function EditForm({ bill }: { bill: BillPlan }) {
   const key = `${bill.personId}-${bill.issuedOn}`
   return (
-    <div className="flex flex-wrap items-end gap-3 border-t border-border pt-3 max-md:flex-col max-md:items-stretch max-md:border-0 max-md:pt-0">
+    <div className="flex flex-col gap-3 border-t border-border pt-3 max-md:border-0 max-md:pt-0">
+      {!bill.id && (
+        <p className="text-sm text-muted-foreground">
+          Change what differs on the real bill. Saving enters it in place of the
+          forecast one.
+        </p>
+      )}
       <ActionForm
-        action={planBill}
-        submit="Set plan"
+        action={saveBill}
+        submit={bill.id ? "Save bill" : "Enter bill"}
         variant="outline"
-        className="flex-row flex-wrap items-end max-md:flex-col max-md:items-stretch"
       >
-        <BillIdentity bill={bill} />
-        <Field
-          id={`order-${key}`}
-          name="payOrder"
-          label="Pay order"
-          type="number"
-          className="w-20 max-md:w-full"
-          defaultValue={bill.payOrder ?? ""}
-        />
-        <Field
-          id={`plan-${key}`}
-          name="plannedPayOn"
-          label="Planned date"
-          type="date"
-          className="w-40 max-md:w-full"
-          defaultValue={bill.plannedPayOn ?? ""}
-        />
+        {bill.id && <input type="hidden" name="id" value={bill.id} />}
+        <input type="hidden" name="personId" value={bill.personId} />
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field
+            id={`amount-${key}`}
+            name="amountGbp"
+            label="Amount (£)"
+            inputMode="decimal"
+            defaultValue={bill.amount}
+            required
+          />
+          <Field
+            id={`issued-${key}`}
+            name="issuedOn"
+            label="Issued on"
+            type="date"
+            defaultValue={bill.issuedOn}
+            required
+          />
+          <Field
+            id={`order-${key}`}
+            name="payOrder"
+            label="Pay order"
+            type="number"
+            defaultValue={bill.payOrder ?? ""}
+          />
+          <Field
+            id={`start-${key}`}
+            name="periodStart"
+            label="Period start"
+            type="date"
+            defaultValue={bill.periodStart}
+            required
+          />
+          <Field
+            id={`end-${key}`}
+            name="periodEnd"
+            label="Period end"
+            type="date"
+            defaultValue={bill.periodEnd}
+            required
+          />
+          <Field
+            id={`plan-${key}`}
+            name="plannedPayOn"
+            label="Planned date"
+            type="date"
+            defaultValue={bill.plannedPayOn ?? ""}
+          />
+        </div>
       </ActionForm>
       {bill.id && (
-        <ActionForm
-          action={deleteBill}
-          submit="Delete bill"
-          variant="ghost"
-          className="max-md:order-first"
-        >
+        <ActionForm action={deleteBill} submit="Delete bill" variant="ghost">
           <input type="hidden" name="id" value={bill.id} />
         </ActionForm>
       )}
@@ -157,7 +185,6 @@ function BillCardView({
   const { bill } = card
   const key = `${bill.personId}-${bill.issuedOn}`
   const mode = open?.key === key ? open.mode : null
-  const entered = Boolean(bill.id)
   const toggle = (m: "edit" | "paid") =>
     setOpen(mode === m ? null : { key, mode: m })
   return (
@@ -207,7 +234,7 @@ function BillCardView({
             aria-expanded={mode === "edit"}
             onClick={() => toggle("edit")}
           >
-            {entered ? "Plan" : "Edit"}
+            Edit
             <span className="sr-only"> {bill.personName}&apos;s bill</span>
           </Button>
           <Button
@@ -227,7 +254,7 @@ function BillCardView({
         onClose={() => setOpen(null)}
         title={`${bill.personName}'s bill`}
       >
-        <PlanForm bill={bill} />
+        <EditForm bill={bill} />
       </EditSurface>
       <EditSurface
         open={mode === "paid"}
@@ -338,8 +365,8 @@ export function BillsBuckets({
         <div className="min-w-0 flex-1">
           <CardTitle>Contractor bills</CardTitle>
           <CardDescription>
-            Planning or marking a forecast bill paid saves it at its current
-            amount.
+            Edit a bill to enter it from the real one. Marking a forecast bill
+            paid saves it at its current amount.
           </CardDescription>
         </div>
         <Button
@@ -351,20 +378,21 @@ export function BillsBuckets({
           className="fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 max-md:bg-primary! max-md:text-primary-foreground! max-md:shadow-lg md:static"
         >
           <Plus aria-hidden />
-          Enter a bill
+          Add another bill
         </Button>
       </CardHeader>
       <CardContent className="flex flex-col gap-6 max-md:px-2">
         <EditSurface
           open={adding}
           onClose={() => setAdding(false)}
-          title="Enter a bill"
+          title="Add another bill"
         >
           <div className="rounded-lg border border-border p-3 max-md:border-0 max-md:p-0">
             <p className="mb-3 text-sm text-muted-foreground">
-              This replaces the forecast bill for the same person and date.
+              For a bill with no card below. To enter a forecast bill, edit its
+              card instead.
             </p>
-            <ActionForm action={saveBill} submit="Enter bill" resetOnSuccess>
+            <ActionForm action={saveBill} submit="Add bill" resetOnSuccess>
               <div className="grid gap-3 sm:grid-cols-5">
                 <SelectField
                   name="personId"
