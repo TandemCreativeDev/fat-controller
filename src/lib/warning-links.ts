@@ -6,37 +6,44 @@ type SetupWarningKind = "token_expiry" | "unmapped_project" | "unmapped_member"
 export type WarningLink = { href: string; label: string }
 
 /**
- * Where each warning is put right. Typed against every kind, so a new warning
- * fails the typecheck until it says where to fix it.
+ * Where in the app each warning is put right, or null when it can't be fixed
+ * here. Typed against every kind, so a new warning fails the typecheck until
+ * it's decided.
  */
 export const WARNING_LINKS: Record<
   ForecastWarning["kind"] | SetupWarningKind,
-  WarningLink
+  WarningLink | null
 > = {
+  // The Xero card on Settings has the Sync button.
   no_balance: { href: "/settings", label: "Sync now" },
+  // The bank lines behind the difference are on the Timeline.
   reconciliation: {
     href: "/forecast?tab=timeline",
     label: "Check the Timeline",
   },
-  breakdown: { href: "/forecast?tab=timeline", label: "Check the Timeline" },
+  // A fault in the forecast itself, not something to set.
+  breakdown: null,
+  // Invoices belong to the project whose code starts their number.
   invoice_not_linked: {
     href: "/settings/projects",
-    label: "Link it to a project",
+    label: "Check project codes",
   },
+  // Each bill's Mark paid picks the payment; Add another bill is beside them.
   contractor_paid_no_bill: {
     href: "/forecast?tab=bills",
-    label: "Enter the bill",
+    label: "Match it to a bill",
   },
-  bill_unmatched: { href: "/forecast?tab=bills", label: "Check the bill" },
-  invoice_missed: {
-    href: "/forecast?tab=money-in",
-    label: "Check Money in",
+  // Paid bills, with Unmatch, are at the foot of the Bills tab.
+  bill_unmatched: {
+    href: "/forecast?tab=bills",
+    label: "Check it under Paid bills",
   },
-  check_coding: {
-    href: "/forecast?tab=running-costs",
-    label: "Check Running costs",
-  },
-  token_expiry: { href: "/settings", label: "Replace the token" },
+  // Raise it in Xero, or skip the date in the project's Skipped dates.
+  invoice_missed: { href: "/settings/projects", label: "Skip the date" },
+  // The account's group is set in Settings → Accounts.
+  check_coding: { href: "/settings/accounts", label: "Group the account" },
+  // The token lives in the server's environment, not in the app.
+  token_expiry: null,
   unmapped_project: { href: "/settings/projects", label: "Map it" },
   unmapped_member: { href: "/settings/people", label: "Map them" },
 }
