@@ -48,6 +48,7 @@ import {
 } from "@/lib/format"
 import { requireDirector } from "@/lib/session"
 import { cn } from "@/lib/utils"
+import { warningLink } from "@/lib/warning-links"
 import {
   clearManualBalance,
   saveManualBalance,
@@ -141,9 +142,25 @@ function Warnings({ warnings }: { warnings: ForecastPageData["warnings"] }) {
             check
           </summary>
           <ul className="mt-2 flex list-disc flex-col gap-1 pl-5">
-            {warnings.map((w, i) => (
-              <li key={i}>{w.message}</li>
-            ))}
+            {warnings.map((w, i) => {
+              const link = warningLink(w.kind)
+              return (
+                <li key={i}>
+                  {w.message}
+                  {link && (
+                    <>
+                      {" "}
+                      <Link
+                        href={link.href}
+                        className="font-medium whitespace-nowrap text-foreground underline underline-offset-2"
+                      >
+                        {link.label}
+                      </Link>
+                    </>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         </details>
       </AlertDescription>
