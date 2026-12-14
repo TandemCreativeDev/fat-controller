@@ -60,6 +60,7 @@ import {
   type StoredBill,
 } from "@/lib/forecast"
 import type { ForecastPackInput } from "@/lib/forecast-pack"
+import { reconcileReport } from "@/lib/reconcile-store"
 import { getSettings } from "@/lib/settings-store"
 import type { Settings } from "@/lib/settings"
 import { solidtimeConfigured } from "@/lib/solidtime/sync"
@@ -318,6 +319,7 @@ export async function loadForecastInput(
     holidays,
     balances,
     cursor,
+    reconcile,
   ] = await Promise.all([
     db.select().from(project),
     db.select().from(projectSolidtime),
@@ -398,6 +400,7 @@ export async function loadForecastInput(
           isNotNull(syncCursor.lastCompletedAt)
         )
       ),
+    reconcileReport(),
   ])
 
   const roles = rolesOf(settings)
@@ -520,6 +523,16 @@ export async function loadForecastInput(
         .filter((d) => d.runStatus === "released")
         .map((d) => d.timeEntryId),
     ],
+    flaggedSentAt: Object.fromEntries(
+      reconcile.flatMap((p) => {
+        const sent = p.rows
+          .filter((r) => r.outcome === "flagged" && !r.recorded)
+          .map((r) => r.sentAt.getTime())
+        return sent.length
+          ? [[p.projectId, new Date(Math.max(...sent)).toISOString()]]
+          : []
+      })
+    ),
     overrides: overrides.map((o) => ({
       projectId: o.projectId,
       periodEnd: o.periodEnd,

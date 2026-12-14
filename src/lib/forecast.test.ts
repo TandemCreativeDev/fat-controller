@@ -3759,6 +3759,47 @@ describe("days and cost from the ledger", () => {
     expect(next.trackedDays).toBe("0.5000")
   })
 
+  it.each([
+    ["bills a freed entry with no flagged invoice", undefined, "0.5000"],
+    [
+      "leaves a freed entry that started by a flagged invoice's sent time",
+      { pa: "2026-05-28T17:00:00.000Z" },
+      "0.0000",
+    ],
+    [
+      "bills a freed entry that started after a flagged invoice's sent time",
+      { pa: "2026-05-27T17:00:00.000Z" },
+      "0.5000",
+    ],
+  ])("%s", (_name, flaggedSentAt, days) => {
+    const freed = entry("u-c1", "st-a", "2026-05-28", 3.75, {
+      start: "2026-05-28T09:00:00.000Z",
+    })
+    const r = run(
+      base({
+        entries: [late, freed],
+        invoices: [raised("inv1", "AAA-I2", "2026-05-29")],
+        ledger: [
+          {
+            invoiceId: "inv1",
+            projectId: "pa",
+            windowFrom: "2026-05-15T23:59:59.999Z",
+            reconciled: false,
+            cutoffAt: "2026-05-29T10:00:00.000Z",
+            entries: [billedBy(late)],
+            deferredEntryIds: [],
+          },
+        ],
+        freedEntryIds: [freed.id],
+        flaggedSentAt,
+      })
+    )
+    const next = r.invoices.find(
+      (i) => i.status === "forecast" && i.projectId === "pa"
+    )!
+    expect(next.trackedDays).toBe(days)
+  })
+
   it("starts the next invoice from the ledger's cutoff", () => {
     const logged = entry("u-c1", "st-a", "2026-05-29", 7.5, {
       start: "2026-05-29T14:00:00.000Z",

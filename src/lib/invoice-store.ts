@@ -138,12 +138,20 @@ const rawRateSchema = z.looseObject({ billable_rate: z.number().nullish() })
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
 
 /**
- * Entries that must be billed whatever their start: those a run left out
- * because their timer was running, and those a deleted or voided invoice
- * freed. They follow the entry, not the run's project, so an entry moved to
- * another project in Solidtime is billed there.
+ * Entries that must be billed whatever their start: those a live run left out
+ * because their timer was running, and those a deleted or voided invoice freed.
+ * They follow the entry, not the run's project, so an entry moved to another
+ * project in Solidtime is billed there. A freed entry that started by
+ * `flaggedAt`, the latest sent time of the project's flagged invoices, is left
+ * out: that invoice, raised outside the app, may have billed it.
  */
-const deferred = sql`(exists (select 1 from invoice_run_deferred_entry d join invoice_run r on r.id = d.run_id where d.time_entry_id = ${solidtimeTimeEntry.id} and r.status in ('created', 'tagged', 'released')) or exists (select 1 from invoice_run_released_entry x where x.time_entry_id = ${solidtimeTimeEntry.id}))`
+const deferred = (flaggedAt: Date | null) => {
+  const live = sql`exists (select 1 from invoice_run_deferred_entry d join invoice_run r on r.id = d.run_id where d.time_entry_id = ${solidtimeTimeEntry.id} and r.status in ('created', 'tagged'))`
+  const freed = sql`(exists (select 1 from invoice_run_deferred_entry d join invoice_run r on r.id = d.run_id where d.time_entry_id = ${solidtimeTimeEntry.id} and r.status = 'released') or exists (select 1 from invoice_run_released_entry x where x.time_entry_id = ${solidtimeTimeEntry.id}))`
+  return flaggedAt
+    ? sql`(${live} or (${freed} and ${solidtimeTimeEntry.start} > ${flaggedAt.toISOString()}::timestamptz))`
+    : sql`(${live} or ${freed})`
+}
 
 /** The numbers the ledger holds for the project, which stay taken even if Xero later deletes the invoice. */
 const ledgerNumbers = (projectId: string) =>
@@ -331,7 +339,7 @@ export async function previewInvoice(
   )
   const inWindow = and(
     inArray(solidtimeTimeEntry.projectId, solidtimeIds),
-    or(gt(solidtimeTimeEntry.start, cutoff), deferred, loggedLate),
+    or(gt(solidtimeTimeEntry.start, cutoff), deferred(fromInvoice), loggedLate),
     lte(solidtimeTimeEntry.start, until)
   )
   const [windowRows, running, members, stProjects] = solidtimeIds.length
