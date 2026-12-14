@@ -38,10 +38,15 @@ export function groupSeconds(
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
 }
 
+/** Which way an invoice's days go to a multiple of the rounding step. */
+export const ROUNDING_DIRECTIONS = ["nearest", "up", "down"] as const
+export type RoundingDirection = (typeof ROUNDING_DIRECTIONS)[number]
+
 export type PricingInput = {
   hoursPerDay: Decimal.Value
-  /** Days round half up to the nearest multiple of this. */
+  /** Days go to a multiple of this: half up to the nearest unless `direction` says otherwise. */
   rounding: Decimal.Value
+  direction?: RoundingDirection
   chargeRateGbp: Decimal.Value
   /** The most days one invoice bills; null is no cap. */
   maxDays: Decimal.Value | null
@@ -56,18 +61,34 @@ export type PricedLine = {
   totalGbp: string
 }
 
-const toStep = (days: Dec, step: Dec) =>
-  days.div(step).toDecimalPlaces(0).times(step)
+const ROUND_MODE = {
+  nearest: Decimal.ROUND_HALF_UP,
+  up: Decimal.ROUND_CEIL,
+  down: Decimal.ROUND_FLOOR,
+} as const
+
+const toStep = (
+  days: Dec,
+  step: Dec,
+  direction: RoundingDirection = "nearest"
+) => days.div(step).toDecimalPlaces(0, ROUND_MODE[direction]).times(step)
+
+const exact = (seconds: number, hoursPerDay: Decimal.Value) =>
+  new D(seconds).div(new D(hoursPerDay).times(SECONDS_PER_HOUR))
+
+/** Seconds to days, unrounded, to four places. */
+export const exactDays = (seconds: number, hoursPerDay: Decimal.Value) =>
+  exact(seconds, hoursPerDay).toFixed(4)
 
 function quantise(
   seconds: number,
   hoursPerDay: Decimal.Value,
-  rounding: Decimal.Value
+  rounding: Decimal.Value,
+  direction: RoundingDirection = "nearest"
 ): Dec {
   if (new D(hoursPerDay).lte(0) || new D(rounding).lte(0))
     throw new Error("Hours per day and day rounding must be positive")
-  const perDay = new D(hoursPerDay).times(SECONDS_PER_HOUR)
-  return toStep(new D(seconds).div(perDay), new D(rounding))
+  return toStep(exact(seconds, hoursPerDay), new D(rounding), direction)
 }
 
 /** Seconds to days, rounded half up to the nearest `rounding`. */
@@ -115,7 +136,9 @@ export function priceLines(
   const step = new D(p.rounding)
   const rate = new D(p.chargeRateGbp)
 
-  let days = groups.map((g) => quantise(g.seconds, p.hoursPerDay, step))
+  let days = groups.map((g) =>
+    quantise(g.seconds, p.hoursPerDay, step, p.direction)
+  )
   if (p.maxDays !== null && days.length > 0) {
     const cap = new D(p.maxDays).div(step).floor().times(step)
     if (sum(days).gt(cap)) days = scaleToCap(days, cap, step)
@@ -133,6 +156,18 @@ export function priceLines(
     totalDays: sum(days).toFixed(4),
     totalGbp: sum(lines.map((l) => new D(l.totalGbp))).toFixed(2),
   }
+}
+
+/**
+ * The direction whose invoice leaves the rounding balance nearest zero, given
+ * each direction's balance afterwards in days; nearest wins a tie.
+ */
+export function suggestDirection(
+  after: Record<RoundingDirection, string>
+): RoundingDirection {
+  return ROUNDING_DIRECTIONS.reduce((best, d) =>
+    new D(after[d]).abs().lt(new D(after[best]).abs()) ? d : best
+  )
 }
 
 /**

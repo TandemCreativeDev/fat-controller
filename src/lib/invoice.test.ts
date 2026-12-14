@@ -11,6 +11,7 @@ import {
   quantiseDays,
   renderTagName,
   solidtimeTotal,
+  suggestDirection,
   TagTemplateError,
 } from "./invoice"
 
@@ -389,5 +390,51 @@ describe("chooseItem", () => {
 
   it("chooses nothing without a rate or a project item", () => {
     expect(choose({ rateGbp: null })).toBeNull()
+  })
+})
+
+describe("rounding direction", () => {
+  const pricing = {
+    hoursPerDay: 7.5,
+    rounding: 0.25,
+    chargeRateGbp: "400.00",
+    maxDays: null,
+  }
+  // 5.2 days: nearest and down give 5.25 and 5, up gives 5.25.
+  const seconds = 5.2 * 7.5 * 3600
+
+  it.each([
+    ["nearest", "5.2500"],
+    ["up", "5.2500"],
+    ["down", "5.0000"],
+  ] as const)("rounds %s", (direction, days) => {
+    expect(
+      priceLines([{ key: "all", seconds }], { ...pricing, direction }).totalDays
+    ).toBe(days)
+  })
+
+  it("leaves a whole step where it is", () => {
+    for (const direction of ["up", "down"] as const)
+      expect(
+        priceLines([{ key: "all", seconds: 27000 }], { ...pricing, direction })
+          .totalDays
+      ).toBe("1.0000")
+  })
+})
+
+describe("suggestDirection", () => {
+  it("picks the way that leaves the balance nearest zero", () => {
+    expect(
+      suggestDirection({ nearest: "0.3000", up: "0.0500", down: "0.5500" })
+    ).toBe("up")
+    expect(
+      suggestDirection({ nearest: "-0.2000", up: "-0.2000", down: "0.0500" })
+    ).toBe("down")
+  })
+
+  it("keeps nearest on a tie", () => {
+    expect(
+      suggestDirection({ nearest: "0.1000", up: "-0.1000", down: "0.1000" })
+    ).toBe("nearest")
   })
 })
