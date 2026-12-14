@@ -320,6 +320,31 @@ describe.each([
     expect(preview.invoiceNumber).toBe("99-901-I03")
   })
 
+  it("still bills time logged late in a released run's window", async () => {
+    const a = await addEntry({ start: "2026-03-02T09:00:00Z" })
+    const later = await addEntry({ start: "2026-03-12T09:00:00Z" })
+    const first = await addRun({
+      number: "99-901-I01",
+      windowFrom: "2026-03-01T18:00:00Z",
+      cutoffAt: "2026-03-10T12:00:00Z",
+      entryIds: [a],
+    })
+    await addRun({
+      number: "99-901-I02",
+      windowFrom: "2026-03-10T12:00:00Z",
+      cutoffAt: "2026-03-20T12:00:00Z",
+      entryIds: [later],
+    })
+    await setXeroStatus(first.invoiceId, status)
+    await releaseDeletedInvoices()
+    const late = await addEntry({ start: "2026-03-05T09:00:00Z" })
+
+    const preview = await previewInvoice(projectId, UNTIL)
+
+    expect(preview.entries.map((e) => e.id).sort()).toEqual([a, late].sort())
+    expect(preview.carriedOver).toBe(2)
+  })
+
   it("leaves a live invoice, a reconciled run and an untouched draft alone", async () => {
     const a = await addEntry({ start: "2026-03-02T09:00:00Z" })
     const b = await addEntry({ start: "2026-03-03T09:00:00Z" })
