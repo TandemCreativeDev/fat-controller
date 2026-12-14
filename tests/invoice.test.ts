@@ -36,6 +36,7 @@ vi.hoisted(() => {
 })
 
 const { createInvoice, previewInvoice } = await import("@/lib/invoice-store")
+const { applyReconcileLocked } = await import("@/lib/reconcile-store")
 const { loadForecastInput } = await import("@/lib/forecast-store")
 const { getSettings } = await import("@/lib/settings-store")
 const { retagRun } = await import("@/lib/solidtime/tags")
@@ -375,6 +376,37 @@ describe("previewInvoice: prepaid time and tags", () => {
     expect(preview.entries.map((e) => e.id)).toEqual([tagged])
     expect(preview.carriedOver).toBe(0)
     expect(preview.warnings.map((w) => w.kind)).not.toContain("logged_late")
+  })
+
+  it("bills an entry tagged for the next number though logged in a past invoice's window, which the reconcile leaves alone", async () => {
+    const matched = await addEntry({
+      start: "2026-03-12T09:00:00Z",
+      seconds: 7.5 * HOUR,
+    })
+    const tagged = await addEntry({
+      start: "2026-03-13T09:00:00Z",
+      seconds: HOUR / 4,
+    })
+    const pastInvoice = await addXeroInvoice(
+      "99-901-I01",
+      "2026-03-14",
+      randomUUID(),
+      "1"
+    )
+    await db.insert(solidtimeTag).values({ id: id(8, 1), name: "99-901-i02" })
+    await db
+      .update(solidtimeTimeEntry)
+      .set({ raw: { tags: [id(8, 1)] } })
+      .where(eq(solidtimeTimeEntry.id, tagged))
+
+    const preview = await fresh()
+    await applyReconcileLocked()
+
+    expect(preview.invoiceNumber).toBe("99-901-I02")
+    expect(preview.entries.map((e) => e.id)).toEqual([tagged])
+    const [run] = await runs()
+    expect(run.xeroInvoiceId).toBe(pastInvoice)
+    expect((await runRows()).map((r) => r.timeEntryId)).toEqual([matched])
   })
 })
 

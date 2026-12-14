@@ -80,6 +80,8 @@ export type ReconcileInput = {
   /** Entries other runs already billed. */
   ledgerEntryIds: ReadonlySet<string>
   catalogue: { code: string; name: string | null }[]
+  /** The project's invoice-number prefix: a tag starting with it names an invoice, raised or not. */
+  numberPrefix?: string
 }
 
 export type Decision = {
@@ -207,10 +209,12 @@ type NumberTag = (tag: string) => boolean
 const taggedFor = (e: ReconcileEntry, isNumber: NumberTag) =>
   (e.tags ?? []).some(isNumber)
 
-/** A tag naming one of the invoices. */
+/** A tag naming one of the invoices, or any number under the project's prefix. */
 function numberTag(input: ReconcileInput): NumberTag {
   const numbers = new Set(input.invoices.map((i) => upper(i.number)))
-  return (t) => numbers.has(upper(t))
+  const prefix = input.numberPrefix ? upper(input.numberPrefix) : null
+  return (t) =>
+    numbers.has(upper(t)) || (prefix !== null && upper(t).startsWith(prefix))
 }
 
 const ownNumber =
@@ -324,7 +328,8 @@ function reconcileOne(
  * sent. Each takes the unassigned finished entries in `(previous sent, this
  * sent]`, except that an entry tagged with an invoice's number goes to that
  * invoice whenever it was logged, and an invoice with tagged entries takes only
- * those. Invoices that bill nothing are skipped and close no window; a flagged
+ * those. A tag under the project's prefix for a number not yet raised keeps its
+ * entry out of every window. Invoices that bill nothing are skipped and close no window; a flagged
  * invoice still closes its window but takes no entries.
  */
 export function reconcile(

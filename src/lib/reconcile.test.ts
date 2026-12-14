@@ -721,4 +721,20 @@ describe("reconcile with invoice-number tags", () => {
       })
     })
   })
+
+  it("keeps an entry tagged for a number not yet raised out of an untagged invoice's window", () => {
+    const [untagged, forNext] = days("e", 3, 2)
+    const results = reconcile(
+      input({
+        entries: [untagged, { ...forNext, tags: ["99-901-i02"] }],
+        invoices: [sent("99-901-I01", 7, dayLine("DEV-DAY", "1"))],
+        numberPrefix: "99-901-I",
+      })
+    )
+
+    expect(results[0]).toMatchObject({
+      outcome: "matched",
+      entryIds: [untagged.id],
+    })
+  })
 })
