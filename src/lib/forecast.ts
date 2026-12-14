@@ -490,7 +490,7 @@ export type BuiltInvoice = {
   forecastDays: string
   /** Days after any override. */
   totalDays: string
-  /** Set on an invoice raised for a project; null on any other. */
+  /** Set on a raised -I invoice of a project; null on a forecast, a hosting or other invoice outside the cadence, or one with no project. */
   basis: InvoiceBasis | null
   amount: string
   contractorCost: string
@@ -1004,7 +1004,6 @@ function buildInvoices(
     D.max(penny(rate.times(amount.minus(cost))), ZERO)
 
   const runByInvoice = new Map(input.ledger.map((r) => [r.invoiceId, r]))
-  const claimed = new Set<string>()
   const paidInForecast = new Set(
     input.cash
       .filter(
