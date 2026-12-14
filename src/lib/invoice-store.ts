@@ -12,7 +12,6 @@ import {
   isNull,
   lte,
   max,
-  min,
   or,
   sql,
 } from "drizzle-orm"
@@ -169,8 +168,8 @@ async function lastCompleteSync(): Promise<Date | null> {
 /**
  * What an invoice for the project would hold if it were created now, billing
  * every finished, unbilled entry in `(cutoff, until]`, and any logged late:
- * finished and unbilled but started inside an earlier run's window. Reads the
- * database only: it never calls Xero or Solidtime.
+ * finished and unbilled but started before the cutoff. Reads the database
+ * only: it never calls Xero or Solidtime.
  */
 export async function previewInvoice(
   projectId: string,
@@ -210,10 +209,7 @@ export async function previewInvoice(
       ? db.select().from(xeroItem).where(eq(xeroItem.code, proj.xeroItemCode))
       : Promise.resolve([]),
     db
-      .select({
-        at: max(invoiceRun.cutoffAt),
-        firstFrom: min(invoiceRun.windowFrom),
-      })
+      .select({ at: max(invoiceRun.cutoffAt) })
       .from(invoiceRun)
       .where(
         and(
@@ -259,23 +255,20 @@ export async function previewInvoice(
     fromRun || fromInvoice
       ? new Date(Math.max(fromRun?.getTime() ?? 0, fromInvoice?.getTime() ?? 0))
       : null
-  const cutoff =
-    previous ??
-    (startDate
-      ? new Date(londonMidnight(startDate).getTime() - MS)
-      : new Date(0))
+  const startCutoff = startDate
+    ? new Date(londonMidnight(startDate).getTime() - MS)
+    : new Date(0)
+  const cutoff = previous ?? startCutoff
 
   // Time logged after an invoice passed goes on the next one, back to the
-  // project's first run: before it, and up to an invoice outside the ledger, is
-  // history an invoice the app did not make may have billed.
-  const firstFrom = lastRun?.firstFrom ?? null
-  const loggedLate = firstFrom
-    ? and(
-        gt(solidtimeTimeEntry.start, firstFrom),
-        fromInvoice ? gt(solidtimeTimeEntry.start, fromInvoice) : undefined,
-        isNotNull(solidtimeTimeEntry.end)
-      )
-    : undefined
+  // forecast start: up to an invoice outside the ledger is history that invoice
+  // may have billed.
+  const lateFloor =
+    fromInvoice && fromInvoice > startCutoff ? fromInvoice : startCutoff
+  const loggedLate = and(
+    gt(solidtimeTimeEntry.start, lateFloor),
+    isNotNull(solidtimeTimeEntry.end)
+  )
   const inWindow = and(
     inArray(solidtimeTimeEntry.projectId, solidtimeIds),
     or(gt(solidtimeTimeEntry.start, cutoff), loggedLate),
