@@ -127,6 +127,9 @@ const isLive = (status: string) => status !== "DELETED" && status !== "VOIDED"
 const endOfLondonDay = (date: string) =>
   new Date(londonMidnight(addDays(date, 1)).getTime() - MS)
 
+/** Xero invoices the ledger holds: their run's exact cutoff counts, not the end of their day. */
+const notInLedger = sql`not exists (select 1 from invoice_run r where r.xero_invoice_id = ${vForecastSalesInvoice.invoiceId} or upper(r.xero_invoice_number) = upper(${vForecastSalesInvoice.invoiceNumber}))`
+
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
 
 /** The numbers the ledger holds for the project, which stay taken even if Xero later deletes the invoice. */
@@ -225,7 +228,10 @@ export async function previewInvoice(
           .select({ date: max(vForecastSalesInvoice.invoiceDate) })
           .from(vForecastSalesInvoice)
           .where(
-            sql`starts_with(${vForecastSalesInvoice.invoiceNumber}, ${prefix})`
+            and(
+              sql`starts_with(${vForecastSalesInvoice.invoiceNumber}, ${prefix})`,
+              notInLedger
+            )
           )
       : Promise.resolve([{ date: null }]),
     prefix
