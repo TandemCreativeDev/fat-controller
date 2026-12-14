@@ -187,13 +187,21 @@ describe("get_invoicing", () => {
     expect(data.projects[0].preview.lines).toEqual(expected.lines)
     expect(data.projects[0].preview.totalGbp).toBe(expected.totalGbp)
     expect(expected.lines.length).toBeGreaterThan(0)
-    expect(data.projects[0].preview.warnings).toEqual(expected.warnings)
-    expect(data.projects[0].preview.warnings).toContainEqual(
-      expect.objectContaining({
-        kind: "timer_running",
-        message: expect.stringContaining("Alice Example"),
-      })
+    expect(data.projects[0].preview.warnings).toEqual(
+      expected.warnings.map((w) =>
+        w.kind === "timer_running"
+          ? {
+              ...w,
+              timers: w.timers.map(({ name, since }) => ({ name, since })),
+            }
+          : w
+      )
     )
+    expect(data.projects[0].preview.warnings).toContainEqual({
+      kind: "timer_running",
+      timers: [{ name: "Alice Example", since: expect.any(String) }],
+      message: expect.stringContaining("Alice Example"),
+    })
     expect(fetchSpy).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
