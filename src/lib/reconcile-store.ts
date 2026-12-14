@@ -637,14 +637,14 @@ export async function applyReconcileLocked(): Promise<ApplyResult> {
 /**
  * Start the past invoices again: forget every director's decision, delete
  * every `reconciled` run, and match and record them from the current time and
- * tags. Runs the app created stay. Busy when a create or another reconcile
- * holds the `invoice` lease.
+ * tags. Runs the app created stay, pending ones too: they settle on the next
+ * sync or create, since this calls no Xero. Busy when a create or another
+ * reconcile holds the `invoice` lease.
  */
 export async function rebuildReconciled(): Promise<
   { status: "busy" } | ({ status: "done" } & ApplyResult)
 > {
   const held = await withInvoiceLease(async () => {
-    await settlePendingRuns()
     await db.delete(reconcileDecision)
     const removed = await db
       .delete(invoiceRun)

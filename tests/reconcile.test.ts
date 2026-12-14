@@ -609,6 +609,45 @@ describe("applyReconcile", () => {
     expect(await db.select().from(reconcileDecision)).toEqual([])
   })
 
+  it("rebuilds without settling a pending run, leaving it and its entries alone", async () => {
+    await seedThree()
+    await applyReconcile()
+    const pending = randomUUID()
+    await db.insert(invoiceRun).values({
+      id: pending,
+      projectId,
+      windowFrom: new Date("2026-03-10T17:00:00Z"),
+      windowTo: new Date("2026-03-12T17:00:00Z"),
+      cutoffAt: new Date("2026-03-12T17:00:00Z"),
+      status: "pending",
+      source: "manual",
+      xeroInvoiceNumber: "99-901-I04",
+      totalGbp: "10.00",
+    })
+    const late = await addDay(11)
+    await db
+      .insert(invoiceRunEntry)
+      .values({
+        runId: pending,
+        timeEntryId: late,
+        durationSeconds: DAY_SECONDS,
+      })
+
+    expect(await rebuildReconciled()).toMatchObject({
+      status: "done",
+      recorded: 3,
+      removed: 3,
+    })
+
+    expect(stubFetch).not.toHaveBeenCalled()
+    const [run] = await db
+      .select()
+      .from(invoiceRun)
+      .where(eq(invoiceRun.id, pending))
+    expect(run.status).toBe("pending")
+    expect(await entriesOf(pending)).toEqual([late])
+  })
+
   it("ignores a draft until it is authorised", async () => {
     for (let d = 2; d <= 4; d++) await addDay(d)
     await addInvoice({
