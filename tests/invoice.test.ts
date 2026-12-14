@@ -957,6 +957,86 @@ describe("previewInvoice: the item", () => {
 
     expect(await fresh()).toMatchObject({ itemCode: "DAY", itemSource: "rate" })
   })
+
+  describe("which invoice is the latest", () => {
+    const billing = async (
+      number: string,
+      date: string | null,
+      itemCode: string | null,
+      set: Partial<typeof xeroInvoice.$inferInsert> = {}
+    ) => {
+      const invoiceId = await addXeroInvoice(number, date ?? "2026-01-01")
+      await db
+        .update(xeroInvoiceLine)
+        .set({ itemCode })
+        .where(eq(xeroInvoiceLine.invoiceId, invoiceId))
+      await db
+        .update(xeroInvoice)
+        .set({ date, ...set })
+        .where(eq(xeroInvoice.invoiceId, invoiceId))
+    }
+
+    beforeEach(async () => {
+      await addItem("DAY-TWIN")
+      await addItem("DAY-OTHER")
+      await billing("99-901-I01", "2026-02-01", "DAY-TWIN")
+    })
+
+    const expectTwin = async () =>
+      expect(await fresh()).toMatchObject({
+        itemCode: "DAY-TWIN",
+        itemSource: "last_invoice",
+      })
+
+    it.each(["VOIDED", "DELETED"])(
+      "skips a newer %s invoice",
+      async (status) => {
+        await billing("99-901-I02", "2026-02-27", "DAY-OTHER", { status })
+
+        await expectTwin()
+      }
+    )
+
+    it("skips a newer bill that is not a sales invoice", async () => {
+      await billing("99-901-I02", "2026-02-27", "DAY-OTHER", {
+        type: "ACCPAY",
+      })
+
+      await expectTwin()
+    })
+
+    it("falls through a newer invoice with only free-text lines", async () => {
+      await billing("99-901-I02", "2026-02-27", null)
+
+      await expectTwin()
+    })
+
+    it("ranks an undated invoice after a dated one", async () => {
+      await billing("99-901-I02", null, "DAY-OTHER")
+
+      await expectTwin()
+    })
+
+    it("takes the later dated invoice", async () => {
+      await billing("99-901-I02", "2026-02-27", "DAY-OTHER")
+
+      expect(await fresh()).toMatchObject({
+        itemCode: "DAY-OTHER",
+        itemSource: "last_invoice",
+      })
+    })
+
+    it("breaks a date tie by the most recently updated", async () => {
+      await db
+        .update(xeroInvoice)
+        .set({ updatedAt: new Date("2026-02-02T10:00:00Z") })
+      await billing("99-901-I02", "2026-02-01", "DAY-OTHER", {
+        updatedAt: new Date("2026-02-02T09:00:00Z"),
+      })
+
+      await expectTwin()
+    })
+  })
 })
 
 describe("createInvoice", () => {
