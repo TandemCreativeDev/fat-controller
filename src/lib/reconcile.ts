@@ -281,18 +281,22 @@ function trackedDays(entries: ReconcileEntry[], p: ReconcileProject): string {
   ).totalDays
 }
 
-/** Days the invoice's day-rate lines billed against the days the entries add up to; null without such lines. */
+/**
+ * Days the invoice's day-rate lines billed against the days the entries add up
+ * to; null without such lines. `seconds`, when given, is the exact time billed,
+ * for a run whose entries may since have left the cache.
+ */
 function figureOf(
   inv: ReconcileInvoice,
   entries: ReconcileEntry[],
   project: ReconcileProject,
-  m: Matcher
+  m: Matcher,
+  seconds = entries.reduce((t, e) => t + (e.seconds ?? 0), 0)
 ): DaysFigure | null {
   const lines = inv.lines.filter(m.isDayRate)
   if (lines.length === 0) return null
   const invoiced = lines.reduce((t, l) => t.plus(l.days ?? 0), new D(0))
   const tracked = new D(trackedDays(entries, project))
-  const seconds = entries.reduce((t, e) => t + (e.seconds ?? 0), 0)
   const exact = exactDays(seconds, project.hoursPerDay)
   const gap = new D(exact).minus(invoiced)
   return {
@@ -393,7 +397,8 @@ export function reconcile(
             .filter((e) => billed.has(e.id))
             .map((e) => ({ ...e, seconds: billed.get(e.id)! })),
           input.project,
-          m
+          m,
+          [...billed.values()].reduce((t, s) => t + s, 0)
         ),
       })
       previous = inv.recordedCutoff
