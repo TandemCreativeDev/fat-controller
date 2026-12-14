@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  chooseItem,
   difference,
   dueDate,
   groupSeconds,
@@ -304,5 +305,87 @@ describe("renderTagName", () => {
     expect(() => renderTagName("{number}", { ...parts, number: "" })).toThrow(
       TagTemplateError
     )
+  })
+})
+
+describe("chooseItem", () => {
+  const items = [
+    { code: "DD-OLD", isSold: true, salesUnitPrice: "300.0000" },
+    { code: "DD-NEW", isSold: true, salesUnitPrice: "400.0000" },
+    { code: "DD-ALT", isSold: true, salesUnitPrice: "350.0000" },
+    { code: "UNSOLD", isSold: false, salesUnitPrice: "350.0000" },
+  ]
+  const choose = (o: Partial<Parameters<typeof chooseItem>[0]>) =>
+    chooseItem({
+      projectItem: null,
+      rateGbp: "400.00",
+      lastInvoiceItems: [],
+      items,
+      ...o,
+    })
+
+  it("takes the project's own item first", () => {
+    expect(
+      choose({ projectItem: "dd-new", lastInvoiceItems: ["DD-OLD"] })
+    ).toEqual({ code: "DD-NEW", source: "project" })
+  })
+
+  it.each([
+    ["missing", "NOPE", "item_not_in_xero"],
+    ["not sold", "UNSOLD", "item_not_sold"],
+    ["at another price", "DD-OLD", "item_price_differs"],
+  ])("blocks on a project item %s", (_n, projectItem, problem) => {
+    expect(choose({ projectItem })).toMatchObject({ problem })
+  })
+
+  it("takes the latest invoice's item when it is sold at the rate", () => {
+    const withTwin = [
+      ...items,
+      { code: "DD-TWIN", isSold: true, salesUnitPrice: "400.0000" },
+    ]
+    expect(choose({ items: withTwin, lastInvoiceItems: ["DD-TWIN"] })).toEqual({
+      code: "DD-TWIN",
+      source: "last_invoice",
+    })
+  })
+
+  it("moves to the item at the new rate after a rate rise", () => {
+    expect(choose({ lastInvoiceItems: ["DD-OLD"] })).toEqual({
+      code: "DD-NEW",
+      source: "rate",
+    })
+  })
+
+  it("matches a new project's rate to the one sold item at that price", () => {
+    expect(choose({ rateGbp: "350.00" })).toEqual({
+      code: "DD-ALT",
+      source: "rate",
+    })
+  })
+
+  it("blocks when no sold item is at the rate", () => {
+    expect(choose({ rateGbp: "999.00" })).toMatchObject({
+      problem: "missing_item",
+    })
+  })
+
+  it("blocks when several sold items are at the rate", () => {
+    const withTwin = [
+      ...items,
+      { code: "DD-TWIN", isSold: true, salesUnitPrice: "400.0000" },
+    ]
+    expect(choose({ items: withTwin })).toMatchObject({
+      problem: "item_ambiguous",
+    })
+  })
+
+  it("blocks when the latest invoice bills several items", () => {
+    expect(choose({ lastInvoiceItems: ["DD-NEW", "DD-ALT"] })).toMatchObject({
+      problem: "several_items",
+    })
+  })
+
+  it("chooses nothing without a rate or a project item", () => {
+    expect(choose({ rateGbp: null })).toBeNull()
   })
 })

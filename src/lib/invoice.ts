@@ -308,3 +308,87 @@ export function solidtimeTotalOf(
 /** Hours to two decimal places. */
 export const hoursOf = (seconds: number) =>
   new D(seconds).div(SECONDS_PER_HOUR).toFixed(2)
+
+export type CatalogueItem = {
+  code: string
+  isSold: boolean
+  salesUnitPrice: string | null
+}
+
+export type ItemSource = "project" | "last_invoice" | "rate"
+
+export type ItemProblemKind =
+  | "missing_item"
+  | "item_ambiguous"
+  | "several_items"
+  | "item_not_in_xero"
+  | "item_not_sold"
+  | "item_price_differs"
+
+export type ItemChoice =
+  | { code: string; source: ItemSource }
+  | { problem: ItemProblemKind; message: string }
+
+const atRate = (item: CatalogueItem, rate: Decimal.Value) =>
+  item.isSold &&
+  item.salesUnitPrice !== null &&
+  new D(item.salesUnitPrice).eq(rate)
+
+/**
+ * The Xero item an invoice bills. The project's own item wins. Otherwise the
+ * item on the code's latest invoice, when it is still sold at the charge rate;
+ * otherwise the one sold item priced at the rate. Null without a rate.
+ */
+export function chooseItem(input: {
+  projectItem: string | null
+  rateGbp: string | null
+  lastInvoiceItems: string[]
+  items: CatalogueItem[]
+}): ItemChoice | null {
+  const { projectItem, rateGbp, lastInvoiceItems, items } = input
+  const byCode = new Map(items.map((i) => [i.code.toLowerCase(), i]))
+
+  if (projectItem) {
+    const item = byCode.get(projectItem.toLowerCase())
+    if (!item)
+      return {
+        problem: "item_not_in_xero",
+        message: `Item ${projectItem} is not in the synced Xero items.`,
+      }
+    if (!item.isSold)
+      return {
+        problem: "item_not_sold",
+        message: `Item ${item.code} is not a sold item in Xero.`,
+      }
+    if (rateGbp && !atRate(item, rateGbp))
+      return {
+        problem: "item_price_differs",
+        message: `Item ${item.code} is priced differently from the project's charge rate.`,
+      }
+    return { code: item.code, source: "project" }
+  }
+  if (!rateGbp) return null
+
+  const rate = `£${new D(rateGbp).toFixed(2)}`
+  if (lastInvoiceItems.length > 1)
+    return {
+      problem: "several_items",
+      message: `The latest invoice bills several items (${lastInvoiceItems.join(", ")}). Set the project's Xero item.`,
+    }
+  const last =
+    lastInvoiceItems[0] && byCode.get(lastInvoiceItems[0].toLowerCase())
+  if (last && atRate(last, rateGbp))
+    return { code: last.code, source: "last_invoice" }
+
+  const matches = items.filter((i) => atRate(i, rateGbp))
+  if (matches.length === 1) return { code: matches[0].code, source: "rate" }
+  if (matches.length === 0)
+    return {
+      problem: "missing_item",
+      message: `No sold Xero item is priced at the charge rate of ${rate}.`,
+    }
+  return {
+    problem: "item_ambiguous",
+    message: `Several sold Xero items are priced at ${rate} (${matches.map((i) => i.code).join(", ")}). Set the project's Xero item.`,
+  }
+}
