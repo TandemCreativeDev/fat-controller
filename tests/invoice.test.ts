@@ -219,11 +219,12 @@ async function addRun(o: {
   return runId
 }
 
-/** An authorised invoice billing far more days than were tracked, so the reconcile flags it. */
+/** An authorised invoice billing, by default, far more days than were tracked, so the reconcile flags it. */
 async function addXeroInvoice(
   number: string,
   date: string,
-  invoiceId: string = randomUUID()
+  invoiceId: string = randomUUID(),
+  days = "50"
 ) {
   await db.insert(xeroInvoice).values({
     invoiceId,
@@ -237,7 +238,7 @@ async function addXeroInvoice(
     lineItemId: randomUUID(),
     invoiceId,
     itemCode: "DAY",
-    quantity: "50",
+    quantity: days,
   })
   return invoiceId
 }
@@ -488,6 +489,17 @@ describe("previewInvoice: the window", () => {
     const preview = await fresh()
 
     expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
+  })
+
+  it("leaves out the time of a matched invoice the reconcile has yet to record", async () => {
+    await addEntry({ start: "2026-03-12T09:00:00Z", seconds: 7.5 * HOUR })
+    const after = await addEntry({ start: "2026-03-16T09:00:00Z" })
+    await addXeroInvoice("99-901-I01", "2026-03-14", randomUUID(), "1")
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([after])
+    expect(preview.warnings).toEqual([])
   })
 
   it("opens a first invoice's window just before its earliest entry, and tags from that day", async () => {

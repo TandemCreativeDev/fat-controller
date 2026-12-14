@@ -198,7 +198,7 @@ export async function previewInvoice(
     [connection],
     [item],
     [lastRun],
-    flagged,
+    unrecorded,
     xeroNumbers,
     runNumbers,
     syncedAt,
@@ -220,9 +220,7 @@ export async function previewInvoice(
         )
       ),
     reconcileReport(projectId).then((r) =>
-      r
-        .flatMap((p) => p.rows)
-        .filter((row) => row.outcome === "flagged" && !row.recorded)
+      r.flatMap((p) => p.rows).filter((row) => !row.recorded)
     ),
     prefix
       ? db
@@ -242,6 +240,13 @@ export async function previewInvoice(
     lastCompleteSync(),
   ])
 
+  const flagged = unrecorded.filter((row) => row.outcome === "flagged")
+  // A matched invoice the reconcile has yet to record still billed its entries.
+  const billedByReconcile = new Set(
+    unrecorded
+      .filter((row) => row.outcome === "matched" || row.outcome === "resolved")
+      .flatMap((row) => row.entryIds)
+  )
   const fromRun = lastRun?.at ?? null
   // An invoice that could not be matched has no run, so its own sent time stands in.
   const fromInvoice = flagged.length
@@ -271,7 +276,7 @@ export async function previewInvoice(
     or(gt(solidtimeTimeEntry.start, cutoff), loggedLate),
     lte(solidtimeTimeEntry.start, until)
   )
-  const [entryRows, running, members, stProjects] = solidtimeIds.length
+  const [windowRows, running, members, stProjects] = solidtimeIds.length
     ? await Promise.all([
         db
           .select({
@@ -307,6 +312,8 @@ export async function previewInvoice(
           .where(inArray(solidtimeProject.id, solidtimeIds)),
       ])
     : [[], [], [], []]
+
+  const entryRows = windowRows.filter((e) => !billedByReconcile.has(e.id))
 
   // A first invoice's window opens just before its earliest entry, so its tag starts on that day.
   const earliest = entryRows.reduce<Date | null>(
