@@ -737,4 +737,20 @@ describe("reconcile with invoice-number tags", () => {
       entryIds: [untagged.id],
     })
   })
+
+  it("reads a tag of the prefix and words as an ordinary tag", () => {
+    const [untagged, internal] = days("e", 3, 2)
+    const results = reconcile(
+      input({
+        entries: [untagged, { ...internal, tags: ["99-901-Internal"] }],
+        invoices: [sent("99-901-I01", 7, dayLine("DEV-DAY", "2"))],
+        numberPrefix: "99-901-I",
+      })
+    )
+
+    expect(results[0]).toMatchObject({
+      outcome: "matched",
+      entryIds: [untagged.id, internal.id],
+    })
+  })
 })
