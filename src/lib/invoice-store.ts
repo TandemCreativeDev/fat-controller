@@ -29,6 +29,7 @@ import {
   projectSolidtime,
   solidtimeMember,
   solidtimeProject,
+  solidtimeTag,
   solidtimeTimeEntry,
   syncCursor,
   syncRun,
@@ -249,12 +250,16 @@ export async function previewInvoice(
   const settings = await getSettings()
   const code = proj.code
   const prefix = code ? numberPrefix(code) : null
-  const solidtimeIds = (
-    await db
-      .select({ id: projectSolidtime.solidtimeProjectId })
-      .from(projectSolidtime)
-      .where(eq(projectSolidtime.projectId, projectId))
-  ).map((m) => m.id)
+  const maps = await db
+    .select({
+      id: projectSolidtime.solidtimeProjectId,
+      prepaid: projectSolidtime.prepaid,
+    })
+    .from(projectSolidtime)
+    .where(eq(projectSolidtime.projectId, projectId))
+  const mappedIds = maps.map((m) => m.id)
+  // Prepaid projects' time is already paid for: only a tag puts it on an invoice.
+  const solidtimeIds = maps.filter((m) => !m.prepaid).map((m) => m.id)
 
   const [
     [connection],
@@ -330,6 +335,12 @@ export async function previewInvoice(
     : new Date(0)
   const cutoff = previous ?? startCutoff
 
+  const existing = [...xeroNumbers, ...runNumbers]
+  const invoiceNumber = code ? nextInvoiceNumber(code, existing) : null
+  // An entry tagged with the number this invoice will take goes on it, whenever it was logged.
+  const taggedForThis = invoiceNumber
+    ? sql`exists (select 1 from ${solidtimeTag} t where upper(t.name) = ${invoiceNumber.toUpperCase()} and ${solidtimeTimeEntry.raw}->'tags' ? t.id::text)`
+    : sql`false`
   // Time logged after an invoice passed goes on the next one, back to the
   // forecast start. Up to a flagged invoice, and up to the last past invoice
   // the reconcile recorded before the app's first run, is history an invoice
@@ -379,11 +390,20 @@ export async function previewInvoice(
       )
   )
   const inWindow = and(
-    inArray(solidtimeTimeEntry.projectId, solidtimeIds),
-    or(gt(solidtimeTimeEntry.start, cutoff), deferred(fromInvoice), loggedLate),
-    lte(solidtimeTimeEntry.start, until)
+    lte(solidtimeTimeEntry.start, until),
+    or(
+      and(
+        inArray(solidtimeTimeEntry.projectId, solidtimeIds),
+        or(
+          gt(solidtimeTimeEntry.start, cutoff),
+          deferred(fromInvoice),
+          loggedLate
+        )
+      ),
+      and(inArray(solidtimeTimeEntry.projectId, mappedIds), taggedForThis)
+    )
   )
-  const [windowRows, running, members, stProjects] = solidtimeIds.length
+  const [windowRows, running, members, stProjects] = mappedIds.length
     ? await Promise.all([
         db
           .select({
@@ -392,6 +412,7 @@ export async function previewInvoice(
             projectId: solidtimeTimeEntry.projectId,
             start: solidtimeTimeEntry.start,
             seconds: solidtimeTimeEntry.durationSeconds,
+            tagged: sql<boolean>`${taggedForThis}`,
           })
           .from(solidtimeTimeEntry)
           .where(
@@ -421,7 +442,7 @@ export async function previewInvoice(
         db
           .select({ id: solidtimeProject.id, raw: solidtimeProject.raw })
           .from(solidtimeProject)
-          .where(inArray(solidtimeProject.id, solidtimeIds)),
+          .where(inArray(solidtimeProject.id, mappedIds)),
       ])
     : [[], [], [], []]
 
@@ -434,8 +455,6 @@ export async function previewInvoice(
   )
   const windowFrom =
     previous ?? (earliest ? new Date(earliest.getTime() - MS) : cutoff)
-
-  const existing = [...xeroNumbers, ...runNumbers]
 
   const problems: Problem[] = []
   const problem = (kind: ProblemKind, message: string) =>
@@ -468,7 +487,6 @@ export async function previewInvoice(
   if (!syncedAt || londonDate(syncedAt) < today)
     problem("sync_stale", "Xero and Solidtime have not both synced today.")
 
-  const invoiceNumber = code ? nextInvoiceNumber(code, existing) : null
   if (invoiceNumber)
     try {
       renderTagName(proj.invoiceTagTemplate, {
@@ -560,7 +578,7 @@ export async function previewInvoice(
         ? null
         : difference(priced.totalGbp, solidtimeTotalGbp),
     entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
-    carriedOver: entryRows.filter((e) => e.start <= cutoff).length,
+    carriedOver: entryRows.filter((e) => e.start <= cutoff && !e.tagged).length,
     warnings,
     problems,
   }
