@@ -149,7 +149,10 @@ function ProjectForm({
               label="Xero item"
               hint="Its price must equal the charge rate"
               defaultValue={row?.xeroItemCode ?? ""}
-              options={[{ value: "", label: "None" }, ...itemOptions]}
+              options={[
+                { value: "", label: "Automatic, from the charge rate" },
+                ...itemOptions,
+              ]}
             />
             <SelectField
               name="invoiceLineSplit"
