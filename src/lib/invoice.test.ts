@@ -127,6 +127,14 @@ describe("priceLines", () => {
       expect(priced.totalDays).toBe("5.2500")
     })
 
+    it("rounds the cap down to whole steps, never billing past it", () => {
+      const priced = priceLines([{ key: "all", seconds: 138960 }], {
+        ...pricing,
+        maxDays: "1.4",
+      })
+      expect(priced.totalDays).toBe("1.2500")
+    })
+
     it("shares the cap between member lines, never going over it", () => {
       const priced = priceLines(
         [

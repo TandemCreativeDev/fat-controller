@@ -117,7 +117,7 @@ export function priceLines(
 
   let days = groups.map((g) => quantise(g.seconds, p.hoursPerDay, step))
   if (p.maxDays !== null && days.length > 0) {
-    const cap = toStep(new D(p.maxDays), step)
+    const cap = new D(p.maxDays).div(step).floor().times(step)
     if (sum(days).gt(cap)) days = scaleToCap(days, cap, step)
   }
 
