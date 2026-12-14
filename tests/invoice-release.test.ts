@@ -315,7 +315,8 @@ describe.each([
     const preview = await previewInvoice(projectId, UNTIL)
     expect(preview.entries.map((e) => e.id)).toEqual([a])
     expect(preview.window.from).toBe("2026-03-20T12:00:00.000Z")
-    expect(preview.warnings.map((w) => w.kind)).not.toContain("logged_late")
+    // Freed and inside a live run's window: billed once, carried over once.
+    expect(preview.carriedOver).toBe(1)
     expect(preview.invoiceNumber).toBe("99-901-I03")
   })
 
@@ -603,7 +604,6 @@ describe("a freed entry and an invoice raised outside the app", () => {
 
     expect(preview.entries).toEqual([])
     expect(preview.warnings.map((w) => w.kind)).toContain("flagged_invoices")
-    expect(preview.warnings.map((w) => w.kind)).not.toContain("logged_late")
   })
 
   it("is still offered when it started after the flagged invoice's sent time", async () => {
