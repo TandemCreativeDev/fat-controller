@@ -69,6 +69,15 @@ Index on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice_r
 | `tag_status`       | `invoice_entry_tag_status` not null, default `untagged` | `untagged`, `tagged`, `failed`: whether the invoice tag reached Solidtime.                                         |
 | `tag_error`        | `text`                                                  | Why tagging failed.                                                                                                |
 
+**`invoice_run_deferred_entry`**: a time entry whose timer was still running when a created run was made, so the run left it out. It started before the run's cutoff, so the next invoice of the project bills it once it is stopped. An entry deleted in Solidtime is never billed.
+
+| Column          | Type                   | Notes                                                                                                                                                                                                                                     |
+| --------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`        | `uuid` not null        | FK `invoice_run.id`, `ON DELETE CASCADE`. PK with `time_entry_id`.                                                                                                                                                                        |
+| `time_entry_id` | `uuid` not null        | The running Solidtime time entry. No FK (see 4a).                                                                                                                                                                                         |
+| `user_id`       | `uuid` not null        | Who ran the timer, copied from the entry when the run was made. No FK: `solidtime_member` is a cache the sync replaces.                                                                                                                   |
+| `started_at`    | `timestamptz` not null | When the timer started, copied from the entry. A snapshot, with `user_id`, so the run still says whose time it left out and since when, and tagging can list the entry from that start, whatever the sync later does to the cached entry. |
+
 **`reconcile_decision`**: a director's answer for a past Xero invoice the reconcile could not match. One per invoice.
 
 | Column                     | Type                                | Notes                                                                                                                                                                                                                        |
@@ -113,9 +122,10 @@ Index on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice_r
 
 ### 4a. No foreign keys into the caches
 
-The ledger links to three things the app does not own, and none of those links is a foreign key:
+The ledger links to things the app does not own, and none of those links is a foreign key:
 
 - `invoice_run_entry.time_entry_id` to `solidtime_time_entry`: the Solidtime sync deletes entries Solidtime no longer returns, and the ledger must outlive them, or deleted time could be billed again.
+- `invoice_run_deferred_entry.time_entry_id` to `solidtime_time_entry`, for the same reason: an entry deleted in Solidtime leaves its deferral behind, and is simply never billed.
 - `invoice_run.xero_invoice_id` to `xero_invoice.invoice_id`: the run records the invoice when `POST /Invoices` returns, and the invoice cache only has it after the next sync.
 - `project.xero_item_code` to `xero_item.code`: the sync replaces the whole items cache on every run, and a code can move between items or vanish from Xero.
 
