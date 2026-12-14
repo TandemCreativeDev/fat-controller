@@ -12,6 +12,7 @@ import {
   isNull,
   lte,
   max,
+  not,
   or,
   sql,
 } from "drizzle-orm"
@@ -263,13 +264,52 @@ export async function previewInvoice(
   const cutoff = previous ?? startCutoff
 
   // Time logged after an invoice passed goes on the next one, back to the
-  // forecast start: up to an invoice outside the ledger is history that invoice
-  // may have billed.
-  const lateFloor =
-    fromInvoice && fromInvoice > startCutoff ? fromInvoice : startCutoff
+  // forecast start. Up to a flagged invoice, and up to the last past invoice
+  // the reconcile recorded before the app's first run, is history an invoice
+  // the app did not make may have billed or left out on purpose; so is the
+  // window of a past invoice recorded after it.
+  const runWindows = await db
+    .select({
+      source: invoiceRun.source,
+      windowFrom: invoiceRun.windowFrom,
+      cutoffAt: invoiceRun.cutoffAt,
+    })
+    .from(invoiceRun)
+    .where(
+      and(
+        eq(invoiceRun.projectId, projectId),
+        inArray(invoiceRun.status, ["created", "tagged"])
+      )
+    )
+  const appFrom = runWindows
+    .filter((r) => r.source !== "reconciled")
+    .reduce<Date | null>(
+      (min, r) => (min && min <= r.windowFrom ? min : r.windowFrom),
+      null
+    )
+  const reconciled = runWindows.filter((r) => r.source === "reconciled")
+  const lateFloor = new Date(
+    Math.max(
+      startCutoff.getTime(),
+      fromInvoice?.getTime() ?? 0,
+      ...reconciled
+        .filter((r) => !appFrom || r.cutoffAt <= appFrom)
+        .map((r) => r.cutoffAt.getTime())
+    )
+  )
   const loggedLate = and(
     gt(solidtimeTimeEntry.start, lateFloor),
-    isNotNull(solidtimeTimeEntry.end)
+    isNotNull(solidtimeTimeEntry.end),
+    ...reconciled
+      .filter((r) => appFrom && r.cutoffAt > appFrom)
+      .map((r) =>
+        not(
+          and(
+            gt(solidtimeTimeEntry.start, r.windowFrom),
+            lte(solidtimeTimeEntry.start, r.cutoffAt)
+          )!
+        )
+      )
   )
   const inWindow = and(
     inArray(solidtimeTimeEntry.projectId, solidtimeIds),
