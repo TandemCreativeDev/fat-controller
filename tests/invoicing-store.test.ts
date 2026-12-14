@@ -30,6 +30,7 @@ describe("reasonText", () => {
           tracked: "1.0000",
           exact: "1.0000",
           difference: "0",
+          rounding: "0.0000",
         },
       })
     ).toBe("Invoiced 1 day but 1 was tracked.")
@@ -41,6 +42,7 @@ describe("reasonText", () => {
           tracked: "1.7500",
           exact: "1.8000",
           difference: "1.25",
+          rounding: null,
         },
       })
     ).toBe("Invoiced 3 days but 1.75 were tracked.")

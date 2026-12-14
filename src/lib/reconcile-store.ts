@@ -200,6 +200,7 @@ async function loadProject(
         .select({
           runId: invoiceRunEntry.runId,
           entryId: invoiceRunEntry.timeEntryId,
+          seconds: invoiceRunEntry.durationSeconds,
         })
         .from(invoiceRunEntry)
         .where(
@@ -236,9 +237,11 @@ async function loadProject(
       date: "1970-01-01",
       sentAt: null,
       recordedCutoff: r.cutoffAt,
-      recordedEntryIds: appEntries
-        .filter((e) => e.runId === r.id)
-        .map((e) => e.entryId),
+      recordedSeconds: new Map(
+        appEntries
+          .filter((e) => e.runId === r.id)
+          .map((e) => [e.entryId, e.seconds])
+      ),
       lines: linesOf(r.invoiceId!),
     })),
   ]

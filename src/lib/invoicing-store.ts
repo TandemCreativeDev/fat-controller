@@ -25,6 +25,7 @@ import {
 import { nextInvoiceDate } from "@/lib/invoice-schedule"
 import {
   roundingBalance,
+  roundingOf,
   type DecisionKind,
   type Outcome,
   type Pattern,
@@ -94,7 +95,7 @@ export type PastInvoice = {
   trackedDays: string | null
   /** The tracked days before rounding. */
   exactDays: string | null
-  /** Days left unbilled by this invoice's rounding; null when its time is not in the ledger. */
+  /** Days left unbilled by this invoice's rounding; null when its time is not in the ledger, it was a lump sum, or its gap is more than rounding. */
   roundingDays: string | null
   decision: DecisionKind | null
   recorded: boolean
@@ -139,9 +140,8 @@ export function reasonText(row: Pick<ReconcileRow, "reason" | "figure">) {
   return reason
 }
 
-/** Rows whose time the ledger holds, so their rounding counts. */
-const inLedger = (r: ReconcileRow) =>
-  !r.heldBy && r.outcome !== "flagged" && r.outcome !== "skipped"
+/** Rows whose time the ledger holds, so their rounding can count. */
+const inLedger = (r: ReconcileRow) => !r.heldBy
 
 const toPastInvoice = (r: ReconcileRow): PastInvoice => ({
   invoiceId: r.invoiceId,
@@ -154,10 +154,7 @@ const toPastInvoice = (r: ReconcileRow): PastInvoice => ({
   invoicedDays: r.figure?.invoiced ?? null,
   trackedDays: r.figure?.tracked ?? null,
   exactDays: r.figure?.exact ?? null,
-  roundingDays:
-    r.figure && inLedger(r)
-      ? new Decimal(r.figure.exact).minus(r.figure.invoiced).toFixed(4)
-      : null,
+  roundingDays: inLedger(r) ? roundingOf(r) : null,
   decision: r.decision,
   recorded: r.recorded,
   heldBy: r.heldBy,
@@ -266,8 +263,9 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
         ROUNDING_DIRECTIONS.map((d) => [
           d,
           new Decimal(balance)
-            .plus(preview.exactDays)
-            .minus(preview.roundings.find((r) => r.direction === d)!.totalDays)
+            .plus(
+              preview.roundings.find((r) => r.direction === d)!.roundingDays
+            )
             .toFixed(4),
         ])
       ) as Record<RoundingDirection, string>

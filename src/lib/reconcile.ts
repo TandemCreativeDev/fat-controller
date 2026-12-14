@@ -53,8 +53,8 @@ export type ReconcileInvoice = {
    * entries are taken, and it closes its window at the run's cutoff.
    */
   recordedCutoff?: Date
-  /** The entries the app-created run billed, for its figure. */
-  recordedEntryIds?: string[]
+  /** The entries the app-created run billed, with the seconds it billed each, for its figure. */
+  recordedSeconds?: ReadonlyMap<string, number>
   lines: ReconcileLine[]
 }
 
@@ -120,6 +120,11 @@ export type DaysFigure = {
   /** The entries' days before rounding. */
   exact: string
   difference: string
+  /**
+   * Exact less invoiced days, when no more than one rounding step per day-rate
+   * line apart; null when the gap is more than rounding (a cap, or other time).
+   */
+  rounding: string | null
 }
 
 export type ReconcileResult = {
@@ -288,11 +293,16 @@ function figureOf(
   const invoiced = lines.reduce((t, l) => t.plus(l.days ?? 0), new D(0))
   const tracked = new D(trackedDays(entries, project))
   const seconds = entries.reduce((t, e) => t + (e.seconds ?? 0), 0)
+  const exact = exactDays(seconds, project.hoursPerDay)
+  const gap = new D(exact).minus(invoiced)
   return {
     invoiced: invoiced.toFixed(4),
     tracked: tracked.toFixed(4),
-    exact: exactDays(seconds, project.hoursPerDay),
+    exact,
     difference: invoiced.minus(tracked).toFixed(4),
+    rounding: gap.abs().lte(new D(project.rounding).times(lines.length))
+      ? gap.toFixed(4)
+      : null,
   }
 }
 
@@ -372,14 +382,16 @@ export function reconcile(
       decision: null,
     }
     if (inv.recordedCutoff) {
-      const own = new Set(inv.recordedEntryIds)
+      const billed = inv.recordedSeconds ?? new Map<string, number>()
       results.push({
         ...base,
         outcome: "recorded",
         windowFrom: null,
         figure: figureOf(
           inv,
-          input.entries.filter((e) => own.has(e.id)),
+          input.entries
+            .filter((e) => billed.has(e.id))
+            .map((e) => ({ ...e, seconds: billed.get(e.id)! })),
           input.project,
           m
         ),
@@ -495,21 +507,24 @@ export function reconcileDecided(
   )
 }
 
+type RoundedRow = Pick<ReconcileResult, "outcome" | "figure" | "decision">
+
+/**
+ * Days an invoice's rounding left unbilled: null when its time is not in the
+ * ledger, it was decided a lump sum, or its days are further apart than
+ * rounding explains.
+ */
+export const roundingOf = (r: RoundedRow): string | null =>
+  r.outcome === "flagged" ||
+  r.outcome === "skipped" ||
+  r.decision === "lump_sum"
+    ? null
+    : (r.figure?.rounding ?? null)
+
 /**
  * Days tracked but not billed because of rounding, over every invoice whose
- * time is in the ledger: each one's days before rounding less the days it
- * billed. Negative when rounding billed more than was tracked.
+ * time is in the ledger. Negative when rounding billed more than was tracked.
  */
-export function roundingBalance(
-  rows: Pick<ReconcileResult, "outcome" | "figure">[]
-): string {
-  return rows
-    .reduce(
-      (t, r) =>
-        r.figure && r.outcome !== "flagged" && r.outcome !== "skipped"
-          ? t.plus(r.figure.exact).minus(r.figure.invoiced)
-          : t,
-      new D(0)
-    )
-    .toFixed(4)
+export function roundingBalance(rows: RoundedRow[]): string {
+  return rows.reduce((t, r) => t.plus(roundingOf(r) ?? 0), new D(0)).toFixed(4)
 }
