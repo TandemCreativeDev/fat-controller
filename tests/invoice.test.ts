@@ -14,6 +14,7 @@ import {
   solidtimeProject,
   solidtimeTimeEntry,
   syncCursor,
+  syncLock,
   syncRun,
   user,
   xeroConnection,
@@ -388,11 +389,9 @@ describe("previewInvoice: the window", () => {
   it("opens a first invoice's window just before its earliest entry, and tags from that day", async () => {
     await addEntry({ start: "2026-02-03T10:00:00Z" })
     await addEntry({ start: "2026-02-05T09:00:00Z" })
-    await db
-      .update(project)
-      .set({
-        invoiceTagTemplate: "{number} {start:2006-01-02}-{end:2006-01-02}",
-      })
+    await db.update(project).set({
+      invoiceTagTemplate: "{number} {start:2006-01-02}-{end:2006-01-02}",
+    })
 
     const preview = await fresh()
     await createNow()
@@ -864,6 +863,21 @@ describe("createInvoice", () => {
     expect(retagged).toMatchObject({ tagged: 0, failed: 0, runTagged: true })
     expect((await runs())[0].status).toBe("tagged")
     expect(patches()).toHaveLength(patchesBefore)
+  })
+
+  it("refuses to retag while another invoice holds the lease", async () => {
+    patchFailures = 1
+    await createNow()
+    const [run] = await runs()
+    await db
+      .update(syncLock)
+      .set({ token: randomUUID(), lockedUntil: new Date(Date.now() + 60_000) })
+      .where(eq(syncLock.id, "invoice"))
+    const patchesBefore = patches().length
+
+    await expect(retagRun(run.id)).rejects.toThrow(/being created or tagged/)
+    expect(patches()).toHaveLength(patchesBefore)
+    expect((await runs())[0].status).toBe("created")
   })
 
   it("turns tagging off for an empty template", async () => {

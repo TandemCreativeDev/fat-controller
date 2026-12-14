@@ -13,6 +13,7 @@ import {
 import { env } from "@/env"
 import { londonDate } from "@/lib/forecast"
 import { renderTagName } from "@/lib/invoice"
+import { withInvoiceLease } from "@/lib/invoice-lease"
 import { solidtimeInstant } from "./records"
 import { apiBase, solidtimeConfigured, solidtimeHeaders } from "./sync"
 
@@ -224,9 +225,18 @@ async function tagPending(
  * Tag the entries of a created run that don't carry its tag yet, leaving each
  * entry's other tags as they are. Solidtime failures are recorded against the
  * entries, never thrown: the tag is cosmetic and the invoice stands. The run
- * becomes `tagged` once every entry is.
+ * becomes `tagged` once every entry is. Holds the `invoice` lease, and throws
+ * when an invoice is being created or tagged.
  */
 export async function retagRun(runId: string): Promise<RetagResult> {
+  const leased = await withInvoiceLease(() => retagRunLocked(runId))
+  if (!leased.held)
+    throw new Error("Another invoice is being created or tagged.")
+  return leased.value
+}
+
+/** `retagRun` for a caller that already holds the `invoice` lease. */
+export async function retagRunLocked(runId: string): Promise<RetagResult> {
   const [run] = await db
     .select({
       status: invoiceRun.status,
