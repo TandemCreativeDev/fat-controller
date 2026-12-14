@@ -814,6 +814,26 @@ describe("rounding balance", () => {
     expect(roundingBalance([recorded])).toBe("0.0357")
   })
 
+  it("keeps an app-made invoice's rounding when a billed entry has left the cache", () => {
+    // Entry b was deleted in Solidtime after it was invoiced.
+    const [recorded] = reconcile(
+      input({
+        entries: [entry("a", 3, 8)],
+        ledgerEntryIds: new Set(["a", "b"]),
+        invoices: [
+          recordedInvoice("2.25", [
+            ["a", 8 * HOUR],
+            ["b", 8 * HOUR],
+          ]),
+        ],
+      })
+    )
+    expect(recorded.figure).toMatchObject({
+      exact: "2.2857",
+      rounding: "0.0357",
+    })
+  })
+
   it("leaves out an app-made invoice a cap cut short", () => {
     // 12 days tracked, capped at 10.
     const [recorded] = reconcile(
