@@ -1,6 +1,7 @@
 import "server-only"
 
 import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm"
+import Decimal from "decimal.js"
 
 import { db } from "@/db"
 import {
@@ -93,12 +94,15 @@ async function loadProject(
     tagNames: Map<string, string>
   }
 ): Promise<Loaded | null> {
-  const solidtimeIds = (
-    await db
-      .select({ id: projectSolidtime.solidtimeProjectId })
-      .from(projectSolidtime)
-      .where(eq(projectSolidtime.projectId, proj.id))
-  ).map((m) => m.id)
+  const maps = await db
+    .select({
+      id: projectSolidtime.solidtimeProjectId,
+      prepaid: projectSolidtime.prepaid,
+    })
+    .from(projectSolidtime)
+    .where(eq(projectSolidtime.projectId, proj.id))
+  const solidtimeIds = maps.map((m) => m.id)
+  const prepaid = new Set(maps.filter((m) => m.prepaid).map((m) => m.id))
   if (solidtimeIds.length === 0) return null
 
   const [invoices, entryRows, runs, released] = await Promise.all([
@@ -126,6 +130,7 @@ async function loadProject(
         start: solidtimeTimeEntry.start,
         seconds: solidtimeTimeEntry.durationSeconds,
         billable: solidtimeTimeEntry.billable,
+        projectId: solidtimeTimeEntry.projectId,
         tagIds: sql<
           string[]
         >`coalesce(${solidtimeTimeEntry.raw}->'tags', '[]'::jsonb)`,
@@ -229,6 +234,7 @@ async function loadProject(
       seconds: e.seconds,
       billable: e.billable,
       tags: e.tagIds.flatMap((id) => shared.tagNames.get(id) ?? []),
+      prepaid: e.projectId !== null && prepaid.has(e.projectId),
     }))
 
   // `xero_invoice_number` is unique, so an invoice reusing a number the ledger holds for another invoice can never be recorded.
@@ -363,7 +369,11 @@ async function loadProject(
   }
 }
 
-async function loadAll(projectId?: string): Promise<Loaded[]> {
+/** Every project's reconcile; `trying` answers one invoice as if that decision were saved. */
+async function loadAll(
+  projectId?: string,
+  trying?: { invoiceId: string; decision: Decision }
+): Promise<Loaded[]> {
   const settings = await getSettings()
   const [projects, catalogue, ledger, decisionRows, tags] = await Promise.all([
     db
@@ -405,6 +415,11 @@ async function loadAll(projectId?: string): Promise<Loaded[]> {
       },
     ])
   )
+  if (trying)
+    decisions.set(trying.invoiceId, {
+      ...trying.decision,
+      decidedAt: new Date(),
+    })
   const loaded: Loaded[] = []
   for (const p of projects) {
     const one = await loadProject(
@@ -611,15 +626,17 @@ export async function applyReconcileLocked(): Promise<ApplyResult> {
 }
 
 /**
- * Delete every `reconciled` run and record them again from the current time
- * and tags. Runs the app created and directors' decisions stay. Busy when a
- * create or another reconcile holds the `invoice` lease.
+ * Start the past invoices again: forget every director's decision, delete
+ * every `reconciled` run, and match and record them from the current time and
+ * tags. Runs the app created stay. Busy when a create or another reconcile
+ * holds the `invoice` lease.
  */
 export async function rebuildReconciled(): Promise<
   { status: "busy" } | ({ status: "done" } & ApplyResult)
 > {
   const held = await withInvoiceLease(async () => {
     await settlePendingRuns()
+    await db.delete(reconcileDecision)
     const removed = await db
       .delete(invoiceRun)
       .where(eq(invoiceRun.source, "reconciled"))
@@ -641,13 +658,43 @@ export async function applyReconcile(): Promise<
   return held ? { status: "done", ...held.value } : { status: "busy" }
 }
 
-/** Save a director's answer for an invoice, then rebuild what it changes. */
+export type DecisionCheck =
+  | { status: "mismatch"; invoiced: string; tracked: string }
+  | Awaited<ReturnType<typeof applyReconcile>>
+
+/**
+ * Save a director's answer for an invoice, then rebuild what it changes. A
+ * window whose tracked days differ from the invoiced days by more than the
+ * rounding is refused, saving nothing, unless `force` accepts it anyway.
+ */
 export async function saveReconcileDecision(
   xeroInvoiceId: string,
   answer: unknown,
-  userId: string
-) {
+  userId: string,
+  { force = false } = {}
+): Promise<DecisionCheck> {
   const d = decisionSchema.parse(answer)
+  if (d.kind === "window" && !force) {
+    const settings = await getSettings()
+    const result = (
+      await loadAll(undefined, {
+        invoiceId: xeroInvoiceId,
+        decision: { kind: d.kind, from: d.from, to: d.to },
+      })
+    )
+      .flatMap((l) => l.results)
+      .find((r) => r.invoiceId === xeroInvoiceId)
+    const figure = result?.figure
+    if (
+      figure &&
+      new Decimal(figure.difference).abs().gt(settings.invoice_day_rounding)
+    )
+      return {
+        status: "mismatch",
+        invoiced: figure.invoiced,
+        tracked: figure.tracked,
+      }
+  }
   const values = {
     kind: d.kind,
     windowFrom: d.kind === "window" ? d.from : null,
@@ -663,4 +710,33 @@ export async function saveReconcileDecision(
       set: values,
     })
   return applyReconcile()
+}
+
+/**
+ * Remove a director's answer, so the invoice is matched automatically again,
+ * and rebuild the reconciled runs of its project.
+ */
+export async function clearReconcileDecision(xeroInvoiceId: string) {
+  const held = await withInvoiceLease(async () => {
+    const [run] = await db
+      .select({ projectId: invoiceRun.projectId })
+      .from(invoiceRun)
+      .where(eq(invoiceRun.xeroInvoiceId, xeroInvoiceId))
+    await db
+      .delete(reconcileDecision)
+      .where(eq(reconcileDecision.xeroInvoiceId, xeroInvoiceId))
+    if (run)
+      await db
+        .delete(invoiceRun)
+        .where(
+          and(
+            eq(invoiceRun.projectId, run.projectId),
+            eq(invoiceRun.source, "reconciled")
+          )
+        )
+    return applyReconcileLocked()
+  })
+  return held
+    ? { status: "done" as const, ...held.value }
+    : { status: "busy" as const }
 }

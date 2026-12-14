@@ -589,6 +589,35 @@ describe("reconcileDecided", () => {
   })
 })
 
+describe("reconcile with prepaid time", () => {
+  it("leaves prepaid time off a day-rate invoice but gives it to a fixed-fee one", () => {
+    const [paid, prepaid, later, laterPrepaid] = days("e", 3, 4)
+    const results = reconcile(
+      input({
+        entries: [
+          paid,
+          { ...prepaid, prepaid: true },
+          later,
+          { ...laterPrepaid, prepaid: true },
+        ],
+        invoices: [
+          sent("99-901-I01", 4, text("Fixed fee, part 1")),
+          sent("99-901-I02", 7, dayLine("DEV-DAY", "1")),
+        ],
+      })
+    )
+
+    expect(forNumber(results, "99-901-I01").entryIds).toEqual([
+      paid.id,
+      prepaid.id,
+    ])
+    expect(forNumber(results, "99-901-I02")).toMatchObject({
+      outcome: "matched",
+      entryIds: [later.id],
+    })
+  })
+})
+
 describe("reconcile with invoice-number tags", () => {
   it("bills a tagged entry on its invoice, wherever it was logged", () => {
     const [early, onTime] = days("e", 3, 2)
@@ -642,6 +671,11 @@ describe("reconcile with invoice-number tags", () => {
     )
 
     expect(forNumber(results, "99-901-I01").entryIds).toEqual([untagged.id])
+    expect(forNumber(results, "99-901-I01").figure).toEqual({
+      invoiced: "5.0000",
+      tracked: "1.0000",
+      difference: "4.0000",
+    })
     expect(forNumber(results, "99-901-I02").entryIds).toEqual([tagged.id])
   })
 })
