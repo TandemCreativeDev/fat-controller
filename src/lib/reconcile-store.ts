@@ -255,6 +255,7 @@ async function loadProject(
       entries,
       ledgerEntryIds: shared.ledgerEntryIds,
       catalogue: shared.catalogue,
+      numberPrefix: numberPrefix(proj.code),
     },
     shared.decisions
   )
