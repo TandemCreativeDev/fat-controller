@@ -4,7 +4,7 @@ Related: [`.claude/rules/database.md`](../.claude/rules/database.md) for the rul
 
 ## 1. Overview
 
-One Postgres database: Docker Postgres 17 locally, Neon in production, both reached through Drizzle and `pg`. Migrations live in `drizzle/` and run on every production build. Every table the MCP analyst may read is granted `SELECT` to the `fc_analyst` role in the migration that creates it, and decided in `src/lib/mcp/access.ts`.
+One Postgres database: Docker Postgres 17 locally, Neon in production, both reached through Drizzle and `pg`. Migrations live in `drizzle/` and run on every production build. Which tables the MCP analyst may read is decided in `src/lib/mcp/access.ts`. A new table gets its `SELECT` grant to the `fc_analyst` role in the migration that creates it; older tables are granted through `scripts/analyst-role.sql`.
 
 The schema falls into these areas, one file each under `src/db/schema`:
 
