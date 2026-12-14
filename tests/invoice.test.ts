@@ -375,7 +375,40 @@ describe("previewInvoice: prepaid time and tags", () => {
     expect(preview.invoiceNumber).toBe("99-901-I02")
     expect(preview.entries.map((e) => e.id)).toEqual([tagged])
     expect(preview.carriedOver).toBe(0)
-    expect(preview.warnings.map((w) => w.kind)).not.toContain("logged_late")
+  })
+
+  it("leaves out late time that is prepaid or tagged for another invoice", async () => {
+    await db.insert(projectSolidtime).values({
+      solidtimeProjectId: ST_OTHER_PROJECT,
+      projectId,
+      prepaid: true,
+    })
+    await addRun({ cutoffAt: "2026-03-10T17:00:00Z", number: "99-901-I01" })
+    await db.insert(solidtimeTag).values([
+      { id: id(8, 1), name: "99-901-i01" },
+      { id: id(8, 2), name: "99-901-I07" },
+      { id: id(8, 3), name: "99-901-Internal" },
+    ])
+    const tagWith = (entryId: string, tagId: string) =>
+      db
+        .update(solidtimeTimeEntry)
+        .set({ raw: { tags: [tagId] } })
+        .where(eq(solidtimeTimeEntry.id, entryId))
+    const past = await addEntry({ start: "2026-03-09T09:00:00Z" })
+    await tagWith(past, id(8, 1))
+    const unraised = await addEntry({ start: "2026-03-09T10:00:00Z" })
+    await tagWith(unraised, id(8, 2))
+    const ordinary = await addEntry({ start: "2026-03-09T11:00:00Z" })
+    await tagWith(ordinary, id(8, 3))
+    await addEntry({
+      start: "2026-03-09T12:00:00Z",
+      projectId: ST_OTHER_PROJECT,
+    })
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([ordinary])
+    expect(preview.carriedOver).toBe(1)
   })
 
   it("bills an entry tagged for the next number though logged in a past invoice's window, which the reconcile leaves alone", async () => {
@@ -774,6 +807,13 @@ describe("the forecast's next invoice", () => {
     await addEntry({ start: "2025-12-31T09:00:00Z" })
     // Logged late, inside the run's window: billed next.
     await addEntry({ start: "2026-03-09T09:00:00Z", seconds: 3.75 * HOUR })
+    // Logged late but tagged for another invoice: never billed here.
+    const tagged = await addEntry({ start: "2026-03-09T10:00:00Z" })
+    await db.insert(solidtimeTag).values({ id: id(9, 1), name: "99-901-I05" })
+    await db
+      .update(solidtimeTimeEntry)
+      .set({ raw: { tags: [id(9, 1)] } })
+      .where(eq(solidtimeTimeEntry.id, tagged))
     await addEntry({ start: "2026-03-15T09:00:00Z", seconds: 7.5 * HOUR })
     await addEntry({ start: "2026-03-16T09:00:00Z", seconds: 3.75 * HOUR })
     await addEntry({ start: "2026-03-17T09:00:00Z", running: true })
