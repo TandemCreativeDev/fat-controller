@@ -9,6 +9,7 @@ import {
   project,
   projectSolidtime,
   reconcileDecision,
+  solidtimeTag,
   solidtimeTimeEntry,
   xeroInvoice,
   xeroInvoiceLine,
@@ -66,7 +67,10 @@ type Loaded = {
     number: string | null
     cutoffAt: Date
     createdAt: Date
+    entryIds: Set<string>
   }[]
+  /** Entries tagged with the number of one of the code's invoices: that number, upper case. */
+  taggedTo: Map<string, string>
   /** Time entries each matched or resolved, unrecorded invoice wants, held by another run: the number of that run. */
   heldBy: Map<string, string>
   recordedIds: Set<string>
@@ -86,6 +90,7 @@ async function loadProject(
     catalogue: { code: string; name: string | null }[]
     ledgerEntryIds: Set<string>
     decisions: Map<string, Decision & { decidedAt: Date }>
+    tagNames: Map<string, string>
   }
 ): Promise<Loaded | null> {
   const solidtimeIds = (
@@ -121,6 +126,9 @@ async function loadProject(
         start: solidtimeTimeEntry.start,
         seconds: solidtimeTimeEntry.durationSeconds,
         billable: solidtimeTimeEntry.billable,
+        tagIds: sql<
+          string[]
+        >`coalesce(${solidtimeTimeEntry.raw}->'tags', '[]'::jsonb)`,
       })
       .from(solidtimeTimeEntry)
       .where(
@@ -209,6 +217,9 @@ async function loadProject(
       lines: [],
     })),
   ]
+  const numbers = new Set(
+    invoices.flatMap((i) => (i.number ? [i.number.toUpperCase()] : []))
+  )
   const entries: ReconcileEntry[] = entryRows
     .filter((e) => e.seconds > 0)
     .map((e) => ({
@@ -217,6 +228,7 @@ async function loadProject(
       start: e.start,
       seconds: e.seconds,
       billable: e.billable,
+      tags: e.tagIds.flatMap((id) => shared.tagNames.get(id) ?? []),
     }))
 
   // `xero_invoice_number` is unique, so an invoice reusing a number the ledger holds for another invoice can never be recorded.
@@ -280,6 +292,21 @@ async function loadProject(
           )
         )
     : []
+  const reconciled = runs.filter((r) => r.source === "reconciled")
+  const recordedEntries = reconciled.length
+    ? await db
+        .select({
+          runId: invoiceRunEntry.runId,
+          entryId: invoiceRunEntry.timeEntryId,
+        })
+        .from(invoiceRunEntry)
+        .where(
+          inArray(
+            invoiceRunEntry.runId,
+            reconciled.map((r) => r.id)
+          )
+        )
+    : []
   const heldBy = new Map<string, string>()
   for (const r of unrecorded) {
     const other = held.find((h) => r.entryIds.includes(h.entryId))
@@ -302,19 +329,28 @@ async function loadProject(
       ])
     ),
     entries: new Map(entries.map((e) => [e.id, e.seconds!])),
+    taggedTo: new Map(
+      entries.flatMap((e) => {
+        const number = (e.tags ?? [])
+          .map((t) => t.toUpperCase())
+          .find((t) => numbers.has(t))
+        return number ? [[e.id, number] as const] : []
+      })
+    ),
     decisions: [...shared.decisions].map(([invoiceId, d]) => ({
       invoiceId,
       decidedAt: d.decidedAt,
     })),
-    reconciledRuns: runs
-      .filter((r) => r.source === "reconciled")
-      .map((r) => ({
-        id: r.id,
-        invoiceId: r.invoiceId,
-        number: r.number,
-        cutoffAt: r.cutoffAt,
-        createdAt: r.createdAt,
-      })),
+    reconciledRuns: reconciled.map((r) => ({
+      id: r.id,
+      invoiceId: r.invoiceId,
+      number: r.number,
+      cutoffAt: r.cutoffAt,
+      createdAt: r.createdAt,
+      entryIds: new Set(
+        recordedEntries.filter((e) => e.runId === r.id).map((e) => e.entryId)
+      ),
+    })),
     heldBy,
     recordedIds: new Set(
       runs.map((r) => r.invoiceId).filter((id): id is string => !!id)
@@ -329,7 +365,7 @@ async function loadProject(
 
 async function loadAll(projectId?: string): Promise<Loaded[]> {
   const settings = await getSettings()
-  const [projects, catalogue, ledger, decisionRows] = await Promise.all([
+  const [projects, catalogue, ledger, decisionRows, tags] = await Promise.all([
     db
       .select({
         id: project.id,
@@ -353,7 +389,11 @@ async function loadAll(projectId?: string): Promise<Loaded[]> {
       .innerJoin(invoiceRun, eq(invoiceRun.id, invoiceRunEntry.runId))
       .where(ne(invoiceRun.source, "reconciled")),
     db.select().from(reconcileDecision),
+    db
+      .select({ id: solidtimeTag.id, name: solidtimeTag.name })
+      .from(solidtimeTag),
   ])
+  const tagNames = new Map(tags.map((t) => [t.id, t.name]))
   const decisions = new Map(
     decisionRows.map((d) => [
       d.xeroInvoiceId,
@@ -377,6 +417,7 @@ async function loadAll(projectId?: string): Promise<Loaded[]> {
         catalogue,
         ledgerEntryIds: new Set(ledger.map((l) => l.id)),
         decisions,
+        tagNames,
       }
     )
     if (one) loaded.push(one)
@@ -402,11 +443,27 @@ export async function reconcileReport(
   }))
 }
 
+/** Whether the run holds an entry tagged for another invoice, or misses one tagged for its own. */
+function tagsMoved(
+  run: Loaded["reconciledRuns"][number],
+  taggedTo: Loaded["taggedTo"]
+): boolean {
+  const own = run.number?.toUpperCase()
+  for (const id of run.entryIds) {
+    const to = taggedTo.get(id)
+    if (to && to !== own) return true
+  }
+  for (const [id, to] of taggedTo)
+    if (to === own && !run.entryIds.has(id)) return true
+  return false
+}
+
 /**
- * The instant from which the recorded runs no longer match Xero: over every
- * run whose invoice no longer bills time (voided or deleted) or whose sent
- * time has changed, the earliest of its cutoff and its invoice's sent time.
- * Null when every run still matches.
+ * The instant from which the recorded runs no longer match Xero or the tags:
+ * over every run whose invoice no longer bills time (voided or deleted), whose
+ * sent time has changed, or whose entries' invoice-number tags say otherwise,
+ * the earliest of its cutoff and its invoice's sent time. Null when every run
+ * still matches.
  */
 function driftFrom(l: Loaded): number | null {
   const sentAt = new Map(l.results.map((r) => [r.invoiceId, r.sentAt]))
@@ -414,7 +471,11 @@ function driftFrom(l: Loaded): number | null {
     const status = l.facts.get(run.invoiceId ?? "")?.status
     const sent = sentAt.get(run.invoiceId ?? "")
     if (status === undefined || !sent) return []
-    if (billsTime(status) && sent.getTime() === run.cutoffAt.getTime())
+    if (
+      billsTime(status) &&
+      sent.getTime() === run.cutoffAt.getTime() &&
+      !tagsMoved(run, l.taggedTo)
+    )
       return []
     return [Math.min(run.cutoffAt.getTime(), sent.getTime())]
   })
@@ -424,8 +485,9 @@ function driftFrom(l: Loaded): number | null {
 /**
  * Runs that are out of date. A decision made after a run was recorded makes
  * stale those of its invoice and every later one. An invoice voided or deleted
- * since, or sent at another time, does the same from its cutoff on, since the
- * windows that follow start where it ends.
+ * since, sent at another time, or whose entries' invoice-number tags now say
+ * otherwise does the same from its cutoff on, since the windows that follow
+ * start where it ends.
  */
 function staleRunIds(l: Loaded): string[] {
   const order = new Map(l.results.map((r, i) => [r.invoiceId, i]))
@@ -546,6 +608,26 @@ export async function applyReconcileLocked(): Promise<ApplyResult> {
     })
   }
   return total
+}
+
+/**
+ * Delete every `reconciled` run and record them again from the current time
+ * and tags. Runs the app created and directors' decisions stay. Busy when a
+ * create or another reconcile holds the `invoice` lease.
+ */
+export async function rebuildReconciled(): Promise<
+  { status: "busy" } | ({ status: "done" } & ApplyResult)
+> {
+  const held = await withInvoiceLease(async () => {
+    await settlePendingRuns()
+    const removed = await db
+      .delete(invoiceRun)
+      .where(eq(invoiceRun.source, "reconciled"))
+      .returning({ id: invoiceRun.id })
+    const rebuilt = await applyReconcileLocked()
+    return { ...rebuilt, removed: rebuilt.removed + removed.length }
+  })
+  return held ? { status: "done", ...held.value } : { status: "busy" }
 }
 
 /** Settle pending runs, then reconcile, under the `invoice` lease. Busy when a create or another reconcile holds it. */
