@@ -53,3 +53,4 @@ These predate the rules. Don't refactor them here, and don't copy them. New tabl
 - `invoice_run_entry.time_entry_id` has no foreign key to `solidtime_time_entry`, on purpose: the Solidtime sync deletes entries Solidtime no longer returns, and the ledger must outlive them.
 - `project.xero_item_code` has no foreign key to `xero_item.code`, on purpose: the Xero sync replaces the whole items cache on every run, and a code can move between items or vanish until Xero has it again.
 - `invoice_run.xero_invoice_id` has no foreign key to `xero_invoice.invoice_id`, on purpose: the run records the invoice as soon as the `POST /Invoices` returns, and the invoice cache only catches up at the next sync.
+- `invoice_run.status` is a column although statuses usually follow from other rows: it is a workflow state, written by the create and tag steps as they finish, not derived from other rows. When a run fails, the step sets `failed` and writes the reason to `error`.
