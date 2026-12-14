@@ -535,6 +535,8 @@ describe("previewInvoice: the window", () => {
       [late, after].sort()
     )
     expect(preview.carriedOver).toBe(1)
+    // Two hours at 7.5 a day: the late hour counts towards the exact days.
+    expect(preview.exactDays).toBe("0.2667")
 
     const result = await createNow()
     expect(result.ok).toBe(true)
