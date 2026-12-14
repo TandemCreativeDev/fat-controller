@@ -540,6 +540,28 @@ describe("releaseDeletedInvoices: the lease", () => {
     expect(await billedBy(runId)).toHaveLength(1)
   })
 
+  it("refuses a manual untag while another holds it, and patches nothing", async () => {
+    const a = await addEntry({ start: "2026-03-02T09:00:00Z" })
+    const { runId, invoiceId } = await addRun({
+      number: "99-901-I01",
+      cutoffAt: "2026-03-10T12:00:00Z",
+      entryIds: [a],
+    })
+    await setXeroStatus(invoiceId, "DELETED")
+    patchFailures = 1
+    await releaseDeletedInvoices()
+    await db.execute(
+      sql`insert into sync_lock (id, token, locked_until) values ('invoice', gen_random_uuid(), now() + interval '1 minute') on conflict (id) do update set locked_until = excluded.locked_until`
+    )
+
+    await expect(untagReleasedRun(runId)).rejects.toThrow(
+      "Another invoice is being created or tagged."
+    )
+
+    expect(patched).toEqual([])
+    expect((await released(runId))[0].untag).toBe(true)
+    expect(entryTags.get(a)).toEqual([TAG.id, "keep"])
+  })
 })
 
 describe("a deferred running timer", () => {
