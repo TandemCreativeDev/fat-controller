@@ -10,6 +10,7 @@ import {
   invoiceRunEntry,
   project,
   projectSolidtime,
+  solidtimeTag,
   settings,
   solidtimeMember,
   solidtimeProject,
@@ -253,15 +254,13 @@ async function addXeroInvoice(
 }
 
 const addItem = (code: string, salesUnitPrice = "400.0000") =>
-  db
-    .insert(xeroItem)
-    .values({
-      itemId: randomUUID(),
-      code,
-      isSold: true,
-      salesUnitPrice,
-      raw: {},
-    })
+  db.insert(xeroItem).values({
+    itemId: randomUUID(),
+    code,
+    isSold: true,
+    salesUnitPrice,
+    raw: {},
+  })
 
 const fresh = () => previewInvoice(projectId, UNTIL)
 const kinds = (p: Awaited<ReturnType<typeof fresh>>) =>
@@ -279,7 +278,7 @@ const runRows = () => db.select().from(invoiceRunEntry)
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate invoice_run, invoice_run_entry, project, project_solidtime, solidtime_time_entry, solidtime_member, solidtime_project, xero_connection, xero_item, xero_invoice, xero_invoice_line, sync_cursor, sync_run, sync_lock, settings, "user" restart identity cascade`
+    sql`truncate invoice_run, invoice_run_entry, project, project_solidtime, solidtime_time_entry, solidtime_tag, solidtime_member, solidtime_project, xero_connection, xero_item, xero_invoice, xero_invoice_line, sync_cursor, sync_run, sync_lock, settings, "user" restart identity cascade`
   )
   entryCount = 0
   calls = []
@@ -346,6 +345,42 @@ beforeEach(async () => {
 afterAll(async () => {
   vi.unstubAllGlobals()
   await pool.end()
+})
+
+describe("previewInvoice: prepaid time and tags", () => {
+  it("leaves out a prepaid Solidtime project's time", async () => {
+    await db
+      .insert(projectSolidtime)
+      .values({
+        solidtimeProjectId: ST_OTHER_PROJECT,
+        projectId,
+        prepaid: true,
+      })
+    const billed = await addEntry({ start: "2026-03-15T09:00:00Z" })
+    await addEntry({
+      start: "2026-03-15T11:00:00Z",
+      projectId: ST_OTHER_PROJECT,
+    })
+
+    expect((await fresh()).entries.map((e) => e.id)).toEqual([billed])
+  })
+
+  it("bills an entry tagged with the number it will take, even one before the window", async () => {
+    await addRun({ cutoffAt: "2026-03-10T17:00:00Z", number: "99-901-I01" })
+    const tagged = await addEntry({ start: "2026-03-09T09:00:00Z" })
+    await db.insert(solidtimeTag).values({ id: id(8, 1), name: "99-901-I02" })
+    await db
+      .update(solidtimeTimeEntry)
+      .set({ raw: { tags: [id(8, 1)] } })
+      .where(eq(solidtimeTimeEntry.id, tagged))
+
+    const preview = await fresh()
+
+    expect(preview.invoiceNumber).toBe("99-901-I02")
+    expect(preview.entries.map((e) => e.id)).toEqual([tagged])
+    expect(preview.carriedOver).toBe(0)
+    expect(preview.warnings.map((w) => w.kind)).not.toContain("logged_late")
+  })
 })
 
 describe("previewInvoice: the window", () => {
