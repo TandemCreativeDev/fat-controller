@@ -794,7 +794,7 @@ export type PaidInvoice = {
   partPaid: boolean
   /** Raised after tracking began, yet no tracked time matched it, so no contractor cost. */
   noCostMatched: boolean
-  /** Whether its days and cost come from the ledger or from dates; null with no project. */
+  /** Whether its days and cost come from the ledger or from dates; null on a hosting or other invoice outside the project's cadence, or with no project. */
   basis: InvoiceBasis | null
 }
 
