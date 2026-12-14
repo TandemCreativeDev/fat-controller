@@ -385,6 +385,32 @@ describe("previewInvoice: the window", () => {
     expect(preview.entries.map((e) => e.id)).toEqual([sameDay])
   })
 
+  it("opens a first invoice's window just before its earliest entry, and tags from that day", async () => {
+    await addEntry({ start: "2026-02-03T10:00:00Z" })
+    await addEntry({ start: "2026-02-05T09:00:00Z" })
+    await db
+      .update(project)
+      .set({
+        invoiceTagTemplate: "{number} {start:2006-01-02}-{end:2006-01-02}",
+      })
+
+    const preview = await fresh()
+    await createNow()
+
+    expect(preview.window.from).toBe("2026-02-03T09:59:59.999Z")
+    const [run] = await runs()
+    expect(run.windowFrom).toEqual(new Date("2026-02-03T09:59:59.999Z"))
+    expect(solidtimeTags.map((t) => t.name)).toEqual([
+      "99-901-I01 2026-02-03-2026-07-01",
+    ])
+    const listed = calls.find(
+      (c) => c.method === "GET" && c.url.pathname.endsWith("/time-entries")
+    )
+    expect(listed?.url.searchParams.get("start")).toMatch(
+      /^2026-02-03T09:59:59/
+    )
+  })
+
   it("ignores a run that is not created or tagged, and begins at the forecast start with neither", async () => {
     const early = await addEntry({ start: "2026-01-05T09:00:00Z" })
     await addEntry({ start: "2025-12-31T09:00:00Z" })
