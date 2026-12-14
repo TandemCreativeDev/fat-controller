@@ -394,6 +394,7 @@ describe("previewInvoice: the window", () => {
     expect(preview.entries.map((e) => e.id).sort()).toEqual(
       [late, after].sort()
     )
+    expect(preview.carriedOver).toBe(1)
 
     const result = await createNow()
     expect(result.ok).toBe(true)
