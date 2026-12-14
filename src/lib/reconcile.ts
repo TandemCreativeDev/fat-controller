@@ -58,6 +58,8 @@ export type ReconcileEntry = {
   userId: string
   /** Never read: every entry counts, billable or not. */
   billable: boolean
+  /** Names of the entry's tags. One that is an invoice's number puts the entry on that invoice. */
+  tags?: string[]
 }
 
 export type ReconcileProject = {
@@ -195,6 +197,33 @@ const inWindow = (pool: ReconcileEntry[], from: Date | null, to: Date) =>
       (from === null || e.start > from) && e.start.getTime() <= to.getTime()
   )
 
+const upper = (s: string) => s.toUpperCase()
+
+/** Whether a tag on the entry names one of the invoices. */
+const taggedFor = (e: ReconcileEntry, numbers: ReadonlySet<string>) =>
+  (e.tags ?? []).some((t) => numbers.has(upper(t)))
+
+/**
+ * The entries an invoice billed: those tagged with its number when any are,
+ * else the untagged ones in its window.
+ */
+function billedBy(
+  inv: ReconcileInvoice,
+  pool: ReconcileEntry[],
+  numbers: ReadonlySet<string>,
+  from: Date | null,
+  to: Date
+): ReconcileEntry[] {
+  const own = new Set([upper(inv.number)])
+  const tagged = pool.filter((e) => taggedFor(e, own))
+  if (tagged.length) return tagged
+  return inWindow(
+    pool.filter((e) => !taggedFor(e, numbers)),
+    from,
+    to
+  )
+}
+
 function trackedDays(entries: ReconcileEntry[], p: ReconcileProject): string {
   return priceLines(
     groupSeconds(
@@ -269,12 +298,15 @@ function reconcileOne(
 /**
  * Match past invoices to the time entries they billed, in the order they were
  * sent. Each takes the unassigned finished entries in `(previous sent, this
- * sent]`. Invoices that bill nothing are skipped and close no window; a flagged
+ * sent]`, except that an entry tagged with an invoice's number goes to that
+ * invoice whenever it was logged, and an invoice with tagged entries takes only
+ * those. Invoices that bill nothing are skipped and close no window; a flagged
  * invoice still closes its window but takes no entries.
  */
 export function reconcile(input: ReconcileInput): ReconcileResult[] {
   const m = matcher(input.project, input.catalogue)
   const pool = unassigned(input, input.ledgerEntryIds)
+  const numbers = new Set(input.invoices.map((i) => upper(i.number)))
   const results: ReconcileResult[] = []
   let previous: Date | null = null
   for (const inv of sortedBySent(input.invoices)) {
@@ -304,7 +336,7 @@ export function reconcile(input: ReconcileInput): ReconcileResult[] {
       reconcileOne(
         inv,
         previous,
-        inWindow(pool, previous, sentTime(inv)),
+        billedBy(inv, pool, numbers, previous, sentTime(inv)),
         input,
         m
       )
@@ -327,6 +359,7 @@ export function reconcileDecided(
   const assigned = new Set(input.ledgerEntryIds)
   const pool = unassigned(input, assigned)
   const sorted = sortedBySent(input.invoices)
+  const numbers = new Set(input.invoices.map((i) => upper(i.number)))
 
   const remaining: ReconcileInvoice[] = []
   const results: ReconcileResult[] = []
@@ -343,6 +376,7 @@ export function reconcileDecided(
       for (const e of pool)
         if (
           !assigned.has(e.id) &&
+          !taggedFor(e, numbers) &&
           e.start >= windowFrom &&
           e.start <= windowTo
         ) {
@@ -377,9 +411,13 @@ export function reconcileDecided(
         ...res,
         outcome: "resolved",
         decision: d.kind,
-        entryIds: inWindow(restPool, res.windowFrom, res.windowTo).map(
-          (e) => e.id
-        ),
+        entryIds: billedBy(
+          sorted.find((i) => i.id === res.invoiceId)!,
+          restPool,
+          numbers,
+          res.windowFrom,
+          res.windowTo
+        ).map((e) => e.id),
       })
     else results.push(res)
   }

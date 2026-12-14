@@ -10,6 +10,7 @@ import {
   project,
   projectSolidtime,
   reconcileDecision,
+  solidtimeTag,
   solidtimeTimeEntry,
   user,
   xeroInvoice,
@@ -25,6 +26,7 @@ vi.hoisted(() => {
 const {
   applyReconcile,
   applyReconcileLocked,
+  rebuildReconciled,
   reconcileReport,
   saveReconcileDecision,
 } = await import("@/lib/reconcile-store")
@@ -117,7 +119,7 @@ const counts = async () => ({
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate reconcile_decision, invoice_run, invoice_run_entry, project, project_solidtime, solidtime_time_entry, xero_invoice, xero_invoice_line, xero_item, sync_lock, settings, "user" restart identity cascade`
+    sql`truncate reconcile_decision, invoice_run, invoice_run_entry, project, project_solidtime, solidtime_time_entry, solidtime_tag, xero_invoice, xero_invoice_line, xero_item, sync_lock, settings, "user" restart identity cascade`
   )
   entryIds.clear()
   invoiceCount = 0
@@ -198,6 +200,32 @@ describe("applyReconcile", () => {
     expect(await counts()).toEqual(before)
     expect((await reconciledRuns()).map((r) => r.id).sort()).toEqual(ids1)
     expect(stubFetch).not.toHaveBeenCalled()
+  })
+
+  it("rebuilds the runs once invoice-number tags move entries between invoices", async () => {
+    const { first, second, third } = await seedThree()
+    await applyReconcile()
+    await db.insert(solidtimeTag).values([
+      { id: id(6, 1), name: "99-901-I01" },
+      { id: id(6, 2), name: "99-901-I02" },
+    ])
+    const tag = (date: number, tagId: string) =>
+      db
+        .update(solidtimeTimeEntry)
+        .set({ raw: { tags: [tagId] } })
+        .where(eq(solidtimeTimeEntry.id, entry(date)))
+    for (const d of [2, 3, 5]) await tag(d, id(6, 1))
+    for (const d of [4, 6, 7]) await tag(d, id(6, 2))
+
+    expect(await applyReconcile()).toMatchObject({ recorded: 3, removed: 3 })
+
+    const byInvoice = new Map(
+      (await reconciledRuns()).map((r) => [r.xeroInvoiceId, r])
+    )
+    expect(await entriesOf(byInvoice.get(first)!.id)).toEqual(ids(2, 3, 5))
+    expect(await entriesOf(byInvoice.get(second)!.id)).toEqual(ids(4, 6, 7))
+    expect(await entriesOf(byInvoice.get(third)!.id)).toEqual(ids(8, 9, 10))
+    expect(await applyReconcile()).toMatchObject({ recorded: 0, removed: 0 })
   })
 
   it("counts an entry that is not billable, and every Solidtime project under the code", async () => {
@@ -485,6 +513,40 @@ describe("applyReconcile", () => {
     expect(await applyReconcileLocked()).toMatchObject({ recorded: 0 })
 
     expect(await reconciledRuns()).toHaveLength(0)
+  })
+
+  it("rebuilds every reconciled run on request, keeping the app's own runs", async () => {
+    const { first } = await seedThree()
+    await applyReconcile()
+    const before = (await reconciledRuns()).map((r) => r.id).sort()
+    const scheduled = randomUUID()
+    await db.insert(invoiceRun).values({
+      id: scheduled,
+      projectId,
+      windowFrom: new Date("2026-03-10T17:00:00Z"),
+      windowTo: new Date("2026-03-12T17:00:00Z"),
+      cutoffAt: new Date("2026-03-12T17:00:00Z"),
+      status: "created",
+      source: "scheduled",
+      xeroInvoiceId: randomUUID(),
+      xeroInvoiceNumber: "99-901-I04",
+      totalGbp: "10.00",
+    })
+
+    expect(await rebuildReconciled()).toMatchObject({
+      status: "done",
+      recorded: 3,
+      removed: 3,
+    })
+
+    const after = await reconciledRuns()
+    expect(after.map((r) => r.id).sort()).not.toEqual(before)
+    expect(
+      await entriesOf(after.find((r) => r.xeroInvoiceId === first)!.id)
+    ).toEqual(ids(2, 3, 4))
+    expect(
+      await db.select().from(invoiceRun).where(eq(invoiceRun.id, scheduled))
+    ).toHaveLength(1)
   })
 
   it("ignores a draft until it is authorised", async () => {
