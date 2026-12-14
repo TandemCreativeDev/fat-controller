@@ -257,12 +257,15 @@ export async function previewInvoice(
     ? endOfLondonDay(lastInvoice.date)
     : null
   const startDate = settings.forecast_start_date
-  const cutoff =
+  const previous =
     fromRun || fromInvoice
       ? new Date(Math.max(fromRun?.getTime() ?? 0, fromInvoice?.getTime() ?? 0))
-      : startDate
-        ? new Date(londonMidnight(startDate).getTime() - MS)
-        : new Date(0)
+      : null
+  const cutoff =
+    previous ??
+    (startDate
+      ? new Date(londonMidnight(startDate).getTime() - MS)
+      : new Date(0))
 
   const inWindow = and(
     inArray(solidtimeTimeEntry.projectId, solidtimeIds),
@@ -277,6 +280,7 @@ export async function previewInvoice(
             userId: solidtimeTimeEntry.userId,
             projectId: solidtimeTimeEntry.projectId,
             seconds: solidtimeTimeEntry.durationSeconds,
+            start: solidtimeTimeEntry.start,
           })
           .from(solidtimeTimeEntry)
           .where(
@@ -322,6 +326,14 @@ export async function previewInvoice(
           .where(inArray(solidtimeProject.id, solidtimeIds)),
       ])
     : [[], [], [{ count: 0, seconds: 0 }], [], []]
+
+  // A first invoice's window opens just before its earliest entry, so its tag starts on that day.
+  const earliest = entryRows.reduce<Date | null>(
+    (min, e) => (min && min <= e.start ? min : e.start),
+    null
+  )
+  const windowFrom =
+    previous ?? (earliest ? new Date(earliest.getTime() - MS) : cutoff)
 
   const problems: Problem[] = []
   const problem = (kind: ProblemKind, message: string) =>
@@ -406,7 +418,7 @@ export async function previewInvoice(
     code,
     contactId: proj.xeroContactId,
     itemCode: proj.xeroItemCode,
-    window: { from: cutoff.toISOString(), to: until.toISOString() },
+    window: { from: windowFrom.toISOString(), to: until.toISOString() },
     invoiceDate: today,
     dueDate: dueDateOf(today, proj.paymentTermsDays),
     invoiceNumber: code ? nextInvoiceNumber(code, existing) : null,
