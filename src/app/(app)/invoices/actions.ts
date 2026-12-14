@@ -9,7 +9,10 @@ import { db } from "@/db"
 import { invoiceRun } from "@/db/schema"
 import { createInvoice } from "@/lib/invoice-store"
 import { withInvoiceLease } from "@/lib/invoice-lease"
-import { saveReconcileDecision } from "@/lib/reconcile-store"
+import {
+  clearReconcileDecision,
+  saveReconcileDecision,
+} from "@/lib/reconcile-store"
 import { requireDirector } from "@/lib/session"
 import {
   retagRunLocked,
@@ -17,6 +20,7 @@ import {
   untagReleasedRunLocked,
 } from "@/lib/solidtime/tags"
 import { firstError } from "@/lib/form"
+import { formatDays } from "@/lib/format"
 
 const refresh = () => revalidatePath("/invoices")
 
@@ -126,18 +130,26 @@ export async function resolvePastInvoice(
   data: FormData
 ): Promise<FormState> {
   const director = await requireDirector()
-  const parsed = resolveForm.safeParse(Object.fromEntries(data))
+  const { force, ...fields } = Object.fromEntries(data)
+  const parsed = resolveForm.safeParse(fields)
   if (!parsed.success) return { ok: false, message: firstError(parsed.error) }
   const { invoiceId, ...answer } = parsed.data
   let saved
   try {
-    saved = await saveReconcileDecision(invoiceId, answer, director.id)
+    saved = await saveReconcileDecision(invoiceId, answer, director.id, {
+      force: force === "on",
+    })
   } catch (err) {
     return {
       ok: false,
       message: err instanceof Error ? err.message : "Could not save that.",
     }
   }
+  if (saved.status === "mismatch")
+    return {
+      ok: false,
+      message: `Not saved: those dates hold ${formatDays(saved.tracked)} tracked days, but the invoice bills ${formatDays(saved.invoiced)}. Check the dates, or tick Accept anyway.`,
+    }
   refresh()
   return saved.status === "busy"
     ? {
@@ -146,4 +158,20 @@ export async function resolvePastInvoice(
           "Saved, but an invoice is being created, so the ledger will catch up on the next sync.",
       }
     : { ok: true, message: "Settled." }
+}
+
+/** Forget a director's answer, so the invoice is matched automatically again. */
+export async function undoPastInvoice(
+  _prev: FormState,
+  data: FormData
+): Promise<FormState> {
+  await requireDirector()
+  const parsed = z.uuid().safeParse(data.get("invoiceId"))
+  if (!parsed.success)
+    return { ok: false, message: "That invoice does not exist." }
+  const result = await clearReconcileDecision(parsed.data)
+  refresh()
+  return result.status === "busy"
+    ? { ok: false, message: "An invoice is being created. Try again shortly." }
+    : { ok: true, message: "Undone: it is matched automatically again." }
 }

@@ -21,7 +21,12 @@ import {
   type PastInvoice,
 } from "@/lib/invoicing-store"
 import { requireDirector } from "@/lib/session"
-import { createDraftInvoice, resolvePastInvoice, retryTags } from "./actions"
+import {
+  createDraftInvoice,
+  resolvePastInvoice,
+  retryTags,
+  undoPastInvoice,
+} from "./actions"
 
 const SOURCE = {
   scheduled: "Scheduled",
@@ -282,12 +287,18 @@ function ResolveForm({ invoice }: { invoice: PastInvoice }) {
           type="date"
         />
       </div>
+      <label className="flex items-center gap-2 text-sm text-muted-foreground">
+        <input type="checkbox" name="force" />
+        Accept anyway, even if the tracked days don&apos;t match
+      </label>
     </ActionForm>
   )
 }
 
 function PastInvoices({ project }: { project: InvoicingPastInvoices }) {
-  const flagged = project.invoices.filter((i) => i.outcome === "flagged")
+  const open = project.invoices.filter(
+    (i) => i.outcome === "flagged" || i.outcome === "resolved"
+  )
   return (
     <Card>
       <CardContent className="flex flex-col gap-3">
@@ -338,13 +349,25 @@ function PastInvoices({ project }: { project: InvoicingPastInvoices }) {
             ))}
           </TableBody>
         </Table>
-        {flagged.map((i) => (
+        {open.map((i) => (
           <div
             key={i.invoiceId}
             className="flex flex-col gap-2 border-t border-border pt-3"
           >
-            <p className="text-sm font-medium">Settle {i.number}</p>
+            <p className="text-sm font-medium">
+              {i.outcome === "resolved" ? "Change" : "Settle"} {i.number}
+            </p>
             <ResolveForm invoice={i} />
+            {i.outcome === "resolved" && (
+              <ActionForm
+                action={undoPastInvoice}
+                submit={`Undo settling ${i.number}`}
+                variant="ghost"
+                className="self-start"
+              >
+                <input type="hidden" name="invoiceId" value={i.invoiceId} />
+              </ActionForm>
+            )}
           </div>
         ))}
       </CardContent>

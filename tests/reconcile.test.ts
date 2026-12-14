@@ -26,6 +26,7 @@ vi.hoisted(() => {
 const {
   applyReconcile,
   applyReconcileLocked,
+  clearReconcileDecision,
   rebuildReconciled,
   reconcileReport,
   saveReconcileDecision,
@@ -275,12 +276,22 @@ describe("applyReconcile", () => {
       figure: { invoiced: "5.0000", tracked: "3.0000" },
     })
     const stale = runs[0].id
+    const window = {
+      kind: "window",
+      from: "2026-03-02",
+      to: "2026-03-04",
+    } as const
 
-    const result = await saveReconcileDecision(
-      first,
-      { kind: "window", from: "2026-03-02", to: "2026-03-04" },
-      directorId
-    )
+    expect(await saveReconcileDecision(first, window, directorId)).toEqual({
+      status: "mismatch",
+      invoiced: "5.0000",
+      tracked: "3.0000",
+    })
+    expect(await db.select().from(reconcileDecision)).toEqual([])
+
+    const result = await saveReconcileDecision(first, window, directorId, {
+      force: true,
+    })
 
     expect(result).toMatchObject({ status: "done", recorded: 2, removed: 1 })
     runs = await reconciledRuns()
@@ -291,6 +302,27 @@ describe("applyReconcile", () => {
     )
     expect(byInvoice.get(second)!.id).not.toBe(stale)
     expect(await applyReconcile()).toMatchObject({ recorded: 0, removed: 0 })
+  })
+
+  it("undoes a decision, matching the invoice automatically again", async () => {
+    const { first } = await seedThree()
+    await saveReconcileDecision(first, { kind: "skip" }, directorId)
+    expect(
+      (await reconcileReport(projectId))[0].rows.find(
+        (r) => r.invoiceId === first
+      )
+    ).toMatchObject({ outcome: "resolved" })
+
+    expect(await clearReconcileDecision(first)).toMatchObject({
+      status: "done",
+    })
+
+    expect(await db.select().from(reconcileDecision)).toEqual([])
+    const runs = await reconciledRuns()
+    expect(runs).toHaveLength(3)
+    expect(
+      await entriesOf(runs.find((r) => r.xeroInvoiceId === first)!.id)
+    ).toEqual(ids(2, 3, 4))
   })
 
   it("rebuilds later invoices from the new boundary when a decision moves it", async () => {
@@ -515,9 +547,9 @@ describe("applyReconcile", () => {
     expect(await reconciledRuns()).toHaveLength(0)
   })
 
-  it("rebuilds every reconciled run on request, keeping the app's own runs", async () => {
+  it("rebuilds every reconciled run on request, forgetting decisions and keeping the app's own runs", async () => {
     const { first } = await seedThree()
-    await applyReconcile()
+    await saveReconcileDecision(first, { kind: "skip" }, directorId)
     const before = (await reconciledRuns()).map((r) => r.id).sort()
     const scheduled = randomUUID()
     await db.insert(invoiceRun).values({
@@ -536,7 +568,7 @@ describe("applyReconcile", () => {
     expect(await rebuildReconciled()).toMatchObject({
       status: "done",
       recorded: 3,
-      removed: 3,
+      removed: before.length,
     })
 
     const after = await reconciledRuns()
@@ -547,6 +579,7 @@ describe("applyReconcile", () => {
     expect(
       await db.select().from(invoiceRun).where(eq(invoiceRun.id, scheduled))
     ).toHaveLength(1)
+    expect(await db.select().from(reconcileDecision)).toEqual([])
   })
 
   it("ignores a draft until it is authorised", async () => {

@@ -60,6 +60,8 @@ export type ReconcileEntry = {
   billable: boolean
   /** Names of the entry's tags. One that is an invoice's number puts the entry on that invoice. */
   tags?: string[]
+  /** On a prepaid Solidtime project: a day-rate invoice leaves it out unless tagged for it. */
+  prepaid?: boolean
 }
 
 export type ReconcileProject = {
@@ -205,20 +207,23 @@ const taggedFor = (e: ReconcileEntry, numbers: ReadonlySet<string>) =>
 
 /**
  * The entries an invoice billed: those tagged with its number when any are,
- * else the untagged ones in its window.
+ * else the untagged ones in its window, leaving out prepaid time when the
+ * invoice bills by the day.
  */
 function billedBy(
   inv: ReconcileInvoice,
   pool: ReconcileEntry[],
   numbers: ReadonlySet<string>,
   from: Date | null,
-  to: Date
+  to: Date,
+  m: Matcher
 ): ReconcileEntry[] {
   const own = new Set([upper(inv.number)])
   const tagged = pool.filter((e) => taggedFor(e, own))
   if (tagged.length) return tagged
+  const byDay = inv.lines.some(m.isDayRate)
   return inWindow(
-    pool.filter((e) => !taggedFor(e, numbers)),
+    pool.filter((e) => !taggedFor(e, numbers) && !(byDay && e.prepaid)),
     from,
     to
   )
@@ -237,6 +242,24 @@ function trackedDays(entries: ReconcileEntry[], p: ReconcileProject): string {
       maxDays: null,
     }
   ).totalDays
+}
+
+/** Days the invoice's day-rate lines billed against the days the entries add up to; null without such lines. */
+function figureOf(
+  inv: ReconcileInvoice,
+  entries: ReconcileEntry[],
+  project: ReconcileProject,
+  m: Matcher
+): DaysFigure | null {
+  const lines = inv.lines.filter(m.isDayRate)
+  if (lines.length === 0) return null
+  const invoiced = lines.reduce((t, l) => t.plus(l.days ?? 0), new D(0))
+  const tracked = new D(trackedDays(entries, project))
+  return {
+    invoiced: invoiced.toFixed(4),
+    tracked: tracked.toFixed(4),
+    difference: invoiced.minus(tracked).toFixed(4),
+  }
 }
 
 function reconcileOne(
@@ -272,18 +295,7 @@ function reconcileOne(
   })
 
   const tolerance = new D(input.project.rounding)
-  if (dayRateLines.length > 0) {
-    const invoiced = dayRateLines.reduce(
-      (t, l) => t.plus(l.days ?? 0),
-      new D(0)
-    )
-    const tracked = new D(trackedDays(window, input.project))
-    res.figure = {
-      invoiced: invoiced.toFixed(4),
-      tracked: tracked.toFixed(4),
-      difference: invoiced.minus(tracked).toFixed(4),
-    }
-  }
+  res.figure = figureOf(inv, window, input.project, m)
   if (other.length > 0)
     return flag(
       `item is not a day-rate item: ${other.map((l) => l.itemCode).join(", ")}`
@@ -336,7 +348,7 @@ export function reconcile(input: ReconcileInput): ReconcileResult[] {
       reconcileOne(
         inv,
         previous,
-        billedBy(inv, pool, numbers, previous, sentTime(inv)),
+        billedBy(inv, pool, numbers, previous, sentTime(inv), m),
         input,
         m
       )
@@ -360,6 +372,7 @@ export function reconcileDecided(
   const pool = unassigned(input, assigned)
   const sorted = sortedBySent(input.invoices)
   const numbers = new Set(input.invoices.map((i) => upper(i.number)))
+  const m = matcher(input.project, input.catalogue)
 
   const remaining: ReconcileInvoice[] = []
   const results: ReconcileResult[] = []
@@ -371,16 +384,18 @@ export function reconcileDecided(
     }
     const windowFrom = d.from ? londonMidnight(d.from) : null
     const windowTo = d.to ? endOfLondonDay(d.to) : sentTime(inv)
-    const entryIds: string[] = []
+    const taken: ReconcileEntry[] = []
+    const byDay = inv.lines.some(m.isDayRate)
     if (d.kind === "window" && windowFrom)
       for (const e of pool)
         if (
           !assigned.has(e.id) &&
           !taggedFor(e, numbers) &&
+          !(byDay && e.prepaid) &&
           e.start >= windowFrom &&
           e.start <= windowTo
         ) {
-          entryIds.push(e.id)
+          taken.push(e)
           assigned.add(e.id)
         }
     results.push({
@@ -392,8 +407,9 @@ export function reconcileDecided(
       windowFrom,
       windowTo,
       sentAt: sentTime(inv),
-      figure: null,
-      entryIds,
+      figure:
+        d.kind === "window" ? figureOf(inv, taken, input.project, m) : null,
+      entryIds: taken.map((e) => e.id),
       decision: d.kind,
     })
   }
@@ -416,7 +432,8 @@ export function reconcileDecided(
           restPool,
           numbers,
           res.windowFrom,
-          res.windowTo
+          res.windowTo,
+          m
         ).map((e) => e.id),
       })
     else results.push(res)
