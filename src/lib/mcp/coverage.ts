@@ -387,6 +387,11 @@ export const NESTED: readonly NestedShape[] = [
     fromReserve: true,
     clients: true,
   }),
+  shape<Ready["cashHistory"][number]["clients"]>(
+    "get_forecast",
+    "cashHistory.clients",
+    { label: true, amount: true }
+  ),
   shape<Ready["invoicePayments"]>("get_forecast", "invoicePayments", {
     invoiceId: true,
     paidOn: true,
