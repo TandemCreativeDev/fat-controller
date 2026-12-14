@@ -390,38 +390,41 @@ describe("applyReconcile", () => {
     ).toBe(1)
   })
 
-  it("flags an invoice reusing the number of a run for another invoice, and records nothing for it", async () => {
-    for (let d = 2; d <= 4; d++) await addDay(d)
-    const reused = await addInvoice({
-      number: "99-901-I01",
-      sentOn: 4,
-      days: "3",
-    })
-    await db.insert(invoiceRun).values({
-      projectId,
-      windowFrom: new Date("2026-02-01T00:00:00Z"),
-      windowTo: new Date("2026-03-01T12:00:00Z"),
-      cutoffAt: new Date("2026-03-01T12:00:00Z"),
-      status: "created",
-      source: "manual",
-      xeroInvoiceId: randomUUID(),
-      xeroInvoiceNumber: "99-901-I01",
-      totalGbp: "10.00",
-    })
+  it.each(["created", "released"] as const)(
+    "flags an invoice reusing the number of a %s run for another invoice, and records nothing for it",
+    async (status) => {
+      for (let d = 2; d <= 4; d++) await addDay(d)
+      const reused = await addInvoice({
+        number: "99-901-I01",
+        sentOn: 4,
+        days: "3",
+      })
+      await db.insert(invoiceRun).values({
+        projectId,
+        windowFrom: new Date("2026-02-01T00:00:00Z"),
+        windowTo: new Date("2026-03-01T12:00:00Z"),
+        cutoffAt: new Date("2026-03-01T12:00:00Z"),
+        status,
+        source: "manual",
+        xeroInvoiceId: randomUUID(),
+        xeroInvoiceNumber: "99-901-I01",
+        totalGbp: "10.00",
+      })
 
-    expect(await applyReconcile()).toMatchObject({ recorded: 0 })
+      expect(await applyReconcile()).toMatchObject({ recorded: 0 })
 
-    expect(await reconciledRuns()).toHaveLength(0)
-    const row = (await reconcileReport(projectId))[0].rows.find(
-      (r) => r.invoiceId === reused
-    )
-    expect(row).toMatchObject({
-      outcome: "flagged",
-      reason: "number already in the ledger for another invoice",
-      entryIds: [],
-      recorded: false,
-    })
-  })
+      expect(await reconciledRuns()).toHaveLength(0)
+      const row = (await reconcileReport(projectId))[0].rows.find(
+        (r) => r.invoiceId === reused
+      )
+      expect(row).toMatchObject({
+        outcome: "flagged",
+        reason: "number already in the ledger for another invoice",
+        entryIds: [],
+        recorded: false,
+      })
+    }
+  )
 
   it("flags invoices sharing a number in any case, and still reconciles other projects", async () => {
     for (let d = 2; d <= 7; d++) await addDay(d)
