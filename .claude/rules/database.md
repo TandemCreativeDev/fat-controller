@@ -56,6 +56,8 @@ These predate the rules. Don't refactor them here, and don't copy them.
 Each was decided on purpose, with its reason. Add a new one here, with its reason, only when the rule cannot hold.
 
 - `invoice_run_entry.time_entry_id` has no foreign key to `solidtime_time_entry`, on purpose: the Solidtime sync deletes entries Solidtime no longer returns, and the ledger must outlive them.
+- `invoice_run_deferred_entry.time_entry_id` has no foreign key to `solidtime_time_entry`, on purpose: an entry deleted in Solidtime leaves its deferral behind and is simply never billed.
+- `invoice_run_deferred_entry.user_id` has no foreign key to `solidtime_member`, and it and `started_at` copy the entry's own columns, on purpose: they are a snapshot of the running timer when the run was made, so the run still says whose time it left out and since when, whatever the Solidtime sync later does to its caches.
 - `project.xero_item_code` has no foreign key to `xero_item.code`, on purpose: the Xero sync replaces the whole items cache on every run, and a code can move between items or vanish until Xero has it again.
 - `invoice_run.xero_invoice_id` has no foreign key to `xero_invoice.invoice_id`, on purpose: the run records the invoice as soon as the `POST /Invoices` returns, and the invoice cache only catches up at the next sync.
 - `reconcile_decision.xero_invoice_id` is a foreign key into a cache (`xero_invoice.invoice_id`, `ON DELETE CASCADE`), on purpose: the sync only upserts invoices, so the cascade fires only when an invoice is gone for good, and a decision about it has nothing left to answer for.
