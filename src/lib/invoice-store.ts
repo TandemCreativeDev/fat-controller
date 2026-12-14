@@ -13,6 +13,7 @@ import {
   lte,
   max,
   not,
+  notInArray,
   or,
   sql,
 } from "drizzle-orm"
@@ -33,13 +34,17 @@ import {
   syncRun,
   xeroConnection,
   xeroInvoice,
+  xeroInvoiceLine,
   xeroItem,
 } from "@/db/schema"
 import { londonDate } from "@/lib/forecast"
 import { formatAsOf } from "@/lib/format"
 import {
+  chooseItem,
   dueDate as dueDateOf,
   groupSeconds,
+  type ItemProblemKind,
+  type ItemSource,
   nextInvoiceNumber,
   numberPrefix,
   numberTaken,
@@ -79,10 +84,7 @@ export type ProblemKind =
   | "missing_code"
   | "missing_contact"
   | "missing_rate"
-  | "missing_item"
-  | "item_not_in_xero"
-  | "item_not_sold"
-  | "item_price_differs"
+  | ItemProblemKind
   | "no_entries"
   | "sync_stale"
   | "invalid_tag_template"
@@ -115,6 +117,8 @@ export type InvoicePreview = {
   code: string | null
   contactId: string | null
   itemCode: string | null
+  /** Where the item came from: set on the project, the code's latest invoice, or the one item at the rate. */
+  itemSource: ItemSource | null
   /** The window (cutoff, until], as ISO instants. */
   window: { from: string; to: string }
   invoiceDate: string
@@ -168,6 +172,37 @@ const ledgerNumbers = (projectId: string) =>
         inArray(invoiceRun.status, ["pending", "created", "tagged", "released"])
       )
     )
+
+/** The distinct item codes on the latest live sales invoice under the prefix that bills an item. */
+async function latestInvoiceItems(prefix: string): Promise<string[]> {
+  const [latest] = await db
+    .select({ id: xeroInvoice.invoiceId })
+    .from(xeroInvoice)
+    .where(
+      and(
+        eq(xeroInvoice.type, "ACCREC"),
+        notInArray(xeroInvoice.status, ["DELETED", "VOIDED"]),
+        sql`starts_with(upper(${xeroInvoice.invoiceNumber}), ${prefix.toUpperCase()})`,
+        sql`exists (select 1 from ${xeroInvoiceLine} l where l.invoice_id = ${xeroInvoice.invoiceId} and l.item_code is not null)`
+      )
+    )
+    .orderBy(
+      sql`${xeroInvoice.date} desc nulls last`,
+      desc(xeroInvoice.updatedAt)
+    )
+    .limit(1)
+  if (!latest) return []
+  const lines = await db
+    .selectDistinct({ code: xeroInvoiceLine.itemCode })
+    .from(xeroInvoiceLine)
+    .where(
+      and(
+        eq(xeroInvoiceLine.invoiceId, latest.id),
+        isNotNull(xeroInvoiceLine.itemCode)
+      )
+    )
+  return lines.map((l) => l.code!).sort()
+}
 
 /** The newest finish of the syncs a preview depends on: Xero invoices and Solidtime time. */
 export async function lastCompleteSync(): Promise<Date | null> {
@@ -223,7 +258,8 @@ export async function previewInvoice(
 
   const [
     [connection],
-    [item],
+    items,
+    lastInvoiceItems,
     [lastRun],
     unrecorded,
     xeroNumbers,
@@ -234,9 +270,14 @@ export async function previewInvoice(
       .select({ scopes: xeroConnection.scopes })
       .from(xeroConnection)
       .where(eq(xeroConnection.id, "xero")),
-    proj.xeroItemCode
-      ? db.select().from(xeroItem).where(eq(xeroItem.code, proj.xeroItemCode))
-      : Promise.resolve([]),
+    db
+      .select({
+        code: xeroItem.code,
+        isSold: xeroItem.isSold,
+        salesUnitPrice: xeroItem.salesUnitPrice,
+      })
+      .from(xeroItem),
+    prefix ? latestInvoiceItems(prefix) : Promise.resolve([]),
     db
       .select({ at: max(invoiceRun.cutoffAt) })
       .from(invoiceRun)
@@ -414,24 +455,14 @@ export async function previewInvoice(
     problem("missing_contact", "The project has no Xero contact.")
   if (!proj.chargeRateGbp)
     problem("missing_rate", "The project has no charge rate.")
-  if (!proj.xeroItemCode)
-    problem("missing_item", "The project has no Xero item.")
-  else if (!item)
-    problem(
-      "item_not_in_xero",
-      `Item ${proj.xeroItemCode} is not in the synced Xero items.`
-    )
-  else if (!item.isSold)
-    problem("item_not_sold", `Item ${item.code} is not a sold item in Xero.`)
-  else if (
-    proj.chargeRateGbp &&
-    (item.salesUnitPrice === null ||
-      !new D(item.salesUnitPrice).eq(proj.chargeRateGbp))
-  )
-    problem(
-      "item_price_differs",
-      `Item ${item.code} is priced differently from the project's charge rate.`
-    )
+  const item = chooseItem({
+    projectItem: proj.xeroItemCode,
+    rateGbp: proj.chargeRateGbp,
+    lastInvoiceItems,
+    items,
+  })
+  const chosen = item && "code" in item ? item : null
+  if (item && "problem" in item) problem(item.problem, item.message)
   if (entryRows.length === 0)
     problem("no_entries", "There is no unbilled time in this window.")
   if (!syncedAt || londonDate(syncedAt) < today)
@@ -508,7 +539,8 @@ export async function previewInvoice(
     projectName: proj.name,
     code,
     contactId: proj.xeroContactId,
-    itemCode: proj.xeroItemCode,
+    itemCode: chosen?.code ?? null,
+    itemSource: chosen?.source ?? null,
     window: { from: windowFrom.toISOString(), to: until.toISOString() },
     invoiceDate: today,
     dueDate: dueDateOf(today, proj.paymentTermsDays),
