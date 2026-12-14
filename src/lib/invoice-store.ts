@@ -158,7 +158,7 @@ const ledgerNumbers = (projectId: string) =>
     )
 
 /** The newest finish of the syncs a preview depends on: Xero invoices and Solidtime time. */
-async function lastCompleteSync(): Promise<Date | null> {
+export async function lastCompleteSync(): Promise<Date | null> {
   const [[invoices], [solidtime]] = await Promise.all([
     db
       .select({ at: syncCursor.lastCompletedAt })
