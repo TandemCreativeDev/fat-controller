@@ -4,6 +4,7 @@
   "buildCommand": "pnpm db:migrate && pnpm db:seed && pnpm build",
   "crons": [
     { "path": "/api/cron/sync", "schedule": "0 5 * * *" },
-    { "path": "/api/cron/invoices", "schedule": "30 5 * * *" }
+    { "path": "/api/cron/sync", "schedule": "0 17 * * *" },
+    { "path": "/api/cron/invoices", "schedule": "0 18 * * *" }
   ]
 }
