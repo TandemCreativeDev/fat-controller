@@ -128,7 +128,13 @@ function scaleToCap(days: Dec[], cap: Dec, step: Dec): Dec[] {
 export function priceLines(
   groups: SecondsGroup[],
   p: PricingInput
-): { lines: PricedLine[]; totalDays: string; totalGbp: string } {
+): {
+  lines: PricedLine[]
+  totalDays: string
+  totalGbp: string
+  /** The days rounded, before any cap cut them. */
+  roundedDays: string
+} {
   if (new D(p.hoursPerDay).lte(0) || new D(p.rounding).lte(0))
     throw new Error("Hours per day and day rounding must be positive")
   if (new D(p.chargeRateGbp).lt(0))
@@ -136,9 +142,10 @@ export function priceLines(
   const step = new D(p.rounding)
   const rate = new D(p.chargeRateGbp)
 
-  let days = groups.map((g) =>
+  const rounded = groups.map((g) =>
     quantise(g.seconds, p.hoursPerDay, step, p.direction)
   )
+  let days = rounded
   if (p.maxDays !== null && days.length > 0) {
     const cap = new D(p.maxDays).div(step).floor().times(step)
     if (sum(days).gt(cap)) days = scaleToCap(days, cap, step)
@@ -155,6 +162,7 @@ export function priceLines(
     lines,
     totalDays: sum(days).toFixed(4),
     totalGbp: sum(lines.map((l) => new D(l.totalGbp))).toFixed(2),
+    roundedDays: sum(rounded).toFixed(4),
   }
 }
 

@@ -121,6 +121,8 @@ export type RoundingOption = {
   direction: RoundingDirection
   totalDays: string
   totalGbp: string
+  /** Days its rounding alone leaves unbilled, before any cap; negative when it bills more than was tracked. */
+  roundingDays: string
 }
 
 export type InvoicePreview = {
@@ -580,10 +582,21 @@ export async function previewInvoice(
       maxDays: proj.maxDaysPerInvoice,
     })
   const priced = price(direction)
+  const exact = exactDays(
+    entryRows.reduce((t, e) => t + e.seconds, 0),
+    settings.hours_per_day
+  )
   const roundings = ROUNDING_DIRECTIONS.map((d) => {
-    const { totalDays, totalGbp } = price(d)
-    return { direction: d, totalDays, totalGbp }
+    const { totalDays, totalGbp, roundedDays } = price(d)
+    return {
+      direction: d,
+      totalDays,
+      totalGbp,
+      roundingDays: new Decimal(exact).minus(roundedDays).toFixed(4),
+    }
   })
+  const lineDescription = (key: string) =>
+    split === "member" ? (names.get(key) ?? key) : proj.name
 
   const secondsByProject = new Map<string, number>()
   for (const e of entryRows)
@@ -635,26 +648,32 @@ export async function previewInvoice(
     dueDate: dueDateOf(today, proj.paymentTermsDays),
     invoiceNumber,
     roundings,
-    exactDays: exactDays(
-      entryRows.reduce((t, e) => t + e.seconds, 0),
-      settings.hours_per_day
-    ),
+    exactDays: exact,
     solidtimeTotalGbp,
     entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
     carriedOver: entryRows.filter((e) => e.start <= cutoff && !e.tagged).length,
     warnings,
     problems,
   }
+  // Signed before rounding one way: `roundings` holds every way's totals and
+  // the groups are the lines unrounded, so each choice shares the fingerprint.
   const fingerprint = createHash("sha256")
-    .update(JSON.stringify(body))
+    .update(
+      JSON.stringify({
+        ...body,
+        groups: groups.map((g) => ({
+          key: g.key,
+          seconds: g.seconds,
+          description: lineDescription(g.key),
+        })),
+      })
+    )
     .digest("hex")
-  // Signed before rounding one way: `roundings` holds every way's totals, so
-  // each choice shares the fingerprint.
   return {
     ...body,
     direction,
     lines: priced.lines.map((l) => ({
-      description: split === "member" ? (names.get(l.key) ?? l.key) : proj.name,
+      description: lineDescription(l.key),
       seconds: l.seconds,
       days: l.days,
       unitPriceGbp: l.unitPriceGbp,
