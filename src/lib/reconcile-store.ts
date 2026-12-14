@@ -64,8 +64,8 @@ type Loaded = {
     createdAt: Date
   }[]
   recordedIds: Set<string>
-  /** Numbers held by runs still waiting on Xero, which have no invoice id yet. */
-  pendingNumbers: Set<string>
+  /** The upper-cased invoice number each run holds, by run id. */
+  runNumbers: Map<string, string>
 }
 
 const EPOCH = new Date(0)
@@ -205,7 +205,7 @@ async function loadProject(
       .filter((r) => r.number && r.invoiceId)
       .map((r) => [r.number!.toUpperCase(), r.invoiceId!])
   )
-  const results = reconcileDecided(
+  const decided = reconcileDecided(
     {
       project: {
         itemCode: shared.itemCode,
@@ -219,18 +219,25 @@ async function loadProject(
       catalogue: shared.catalogue,
     },
     shared.decisions
-  ).map((r): ReconcileResult => {
-    const holder = heldBy.get(r.number.toUpperCase())
-    return (r.outcome === "matched" || r.outcome === "resolved") &&
-      holder &&
-      holder !== r.invoiceId
-      ? {
-          ...r,
-          outcome: "flagged",
-          reason: "number already in the ledger for another invoice",
-          entryIds: [],
-        }
-      : r
+  )
+  const sharing = new Map<string, number>()
+  for (const r of decided)
+    if (r.outcome !== "recorded" && r.outcome !== "skipped")
+      sharing.set(
+        r.number.toUpperCase(),
+        (sharing.get(r.number.toUpperCase()) ?? 0) + 1
+      )
+  const results = decided.map((r): ReconcileResult => {
+    if (r.outcome !== "matched" && r.outcome !== "resolved") return r
+    const upper = r.number.toUpperCase()
+    const holder = heldBy.get(upper)
+    const reason =
+      holder && holder !== r.invoiceId
+        ? "number already in the ledger for another invoice"
+        : sharing.get(upper)! > 1
+          ? "another invoice in Xero has the same number"
+          : null
+    return reason ? { ...r, outcome: "flagged", reason, entryIds: [] } : r
   })
   return {
     projectId: proj.id,
@@ -264,10 +271,8 @@ async function loadProject(
     recordedIds: new Set(
       runs.map((r) => r.invoiceId).filter((id): id is string => !!id)
     ),
-    pendingNumbers: new Set(
-      runs
-        .filter((r) => !r.invoiceId && r.number)
-        .map((r) => r.number!.toUpperCase())
+    runNumbers: new Map(
+      runs.filter((r) => r.number).map((r) => [r.id, r.number!.toUpperCase()])
     ),
   }
 }
@@ -371,12 +376,21 @@ async function recordRuns(tx: Tx, l: Loaded, stale: Set<string>) {
   const recordedIds = new Set(l.recordedIds)
   for (const run of l.reconciledRuns)
     if (stale.has(run.id) && run.invoiceId) recordedIds.delete(run.invoiceId)
-  const planned = l.results.filter(
-    (r) =>
-      (r.outcome === "matched" || r.outcome === "resolved") &&
-      !recordedIds.has(r.invoiceId) &&
-      !l.pendingNumbers.has(r.number.toUpperCase())
+  // Never insert a number another run holds or this pass has used: the unique key would abort the reconcile.
+  const used = new Set(
+    [...l.runNumbers].filter(([id]) => !stale.has(id)).map(([, n]) => n)
   )
+  const planned = l.results.filter((r) => {
+    const upper = r.number.toUpperCase()
+    if (
+      (r.outcome !== "matched" && r.outcome !== "resolved") ||
+      recordedIds.has(r.invoiceId) ||
+      used.has(upper)
+    )
+      return false
+    used.add(upper)
+    return true
+  })
   const wanted = planned.flatMap((r) => r.entryIds)
   const taken = new Set(
     wanted.length
