@@ -965,27 +965,43 @@ function syncedRuns(input: ForecastInput): LedgerRunInput[] {
 }
 
 /**
- * Where time logged late is billed back to, as the invoice preview does: the
- * window of the project's first run the app made, and never at or before the
- * latest past invoice the reconcile recorded. Null with no run the app made.
+ * Whether finished time that started before the cutoff is billed next, as the
+ * invoice preview decides: from the forecast start, but never at or before a
+ * past invoice the reconcile recorded before the app's first run, nor inside
+ * the window of one recorded after it.
  */
-function lateFrom(input: ForecastInput, projectId: string): Date | null {
+function lateBillable(
+  input: ForecastInput,
+  projectId: string
+): (e: TimeEntryInput) => boolean {
+  const ms = (t: string) => new Date(t).getTime()
   const runs = input.ledger.filter((r) => r.projectId === projectId)
-  const own = runs.filter((r) => !r.reconciled)
-  if (own.length === 0) return null
-  const times = [
-    Math.min(...own.map((r) => new Date(r.windowFrom).getTime())),
-    ...runs
-      .filter((r) => r.reconciled)
-      .map((r) => new Date(r.cutoffAt).getTime()),
-  ]
-  return new Date(Math.max(...times))
+  const own = runs.filter((r) => !r.reconciled).map((r) => ms(r.windowFrom))
+  const appFrom = own.length ? Math.min(...own) : null
+  const reconciled = runs.filter((r) => r.reconciled)
+  const floor = Math.max(
+    0,
+    ...reconciled
+      .filter((r) => appFrom === null || ms(r.cutoffAt) <= appFrom)
+      .map((r) => ms(r.cutoffAt))
+  )
+  const later = reconciled.filter(
+    (r) => appFrom !== null && ms(r.cutoffAt) > appFrom
+  )
+  return (e) => {
+    const t = ms(e.start)
+    return (
+      e.date >= input.settings.startDate &&
+      t > floor &&
+      !later.some((r) => t > ms(r.windowFrom) && t <= ms(r.cutoffAt))
+    )
+  }
 }
 
 /**
  * Days per person from finished entries no synced invoice billed that started
  * after the cutoff, that a run of the project left out while their timer ran,
- * or that were logged late: started inside an earlier run's window.
+ * or that were logged late: started before the cutoff.
  */
 function unbilledDays(
   input: ForecastInput,
@@ -1003,7 +1019,7 @@ function unbilledDays(
       .filter((r) => r.projectId === project.id)
       .flatMap((r) => r.deferredEntryIds)
   )
-  const late = lateFrom(input, project.id)
+  const late = lateBillable(input, project.id)
   const perDay = new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
   const out = new Map<string, Dec>()
   for (const e of input.entries) {
@@ -1012,7 +1028,7 @@ function unbilledDays(
       e.running ||
       e.seconds <= 0 ||
       e.date > to ||
-      (start <= cutoff && !deferred.has(e.id) && !(late && start > late)) ||
+      (start <= cutoff && !deferred.has(e.id) && !late(e)) ||
       !e.projectId ||
       !project.solidtimeProjectIds.includes(e.projectId) ||
       billed.has(e.id)
