@@ -2,7 +2,12 @@ import Decimal from "decimal.js"
 import { z } from "zod"
 
 import { addDays } from "@/lib/forecast"
-import { groupSeconds, priceLines, type LineSplit } from "@/lib/invoice"
+import {
+  groupSeconds,
+  isNumberUnder,
+  priceLines,
+  type LineSplit,
+} from "@/lib/invoice"
 import { londonMidnight } from "@/lib/solidtime/records"
 
 /**
@@ -80,7 +85,7 @@ export type ReconcileInput = {
   /** Entries other runs already billed. */
   ledgerEntryIds: ReadonlySet<string>
   catalogue: { code: string; name: string | null }[]
-  /** The project's invoice-number prefix: a tag starting with it names an invoice, raised or not. */
+  /** The project's invoice-number prefix: a tag of it and digits names an invoice, raised or not. */
   numberPrefix?: string
 }
 
@@ -203,19 +208,24 @@ const inWindow = (pool: ReconcileEntry[], from: Date | null, to: Date) =>
 
 const upper = (s: string) => s.toUpperCase()
 
-type NumberTag = (tag: string) => boolean
+export type NumberTag = (tag: string) => boolean
 
 /** Whether a tag on the entry names an invoice. */
 const taggedFor = (e: ReconcileEntry, isNumber: NumberTag) =>
   (e.tags ?? []).some(isNumber)
 
-/** A tag naming one of the invoices, or any number under the project's prefix. */
-function numberTag(input: ReconcileInput): NumberTag {
-  const numbers = new Set(input.invoices.map((i) => upper(i.number)))
-  const prefix = input.numberPrefix ? upper(input.numberPrefix) : null
+/** A tag naming one of the numbers, or any number under the prefix (the prefix, then digits). */
+export function numberTag(numbers: string[], prefix?: string): NumberTag {
+  const named = new Set(numbers.map(upper))
   return (t) =>
-    numbers.has(upper(t)) || (prefix !== null && upper(t).startsWith(prefix))
+    named.has(upper(t)) || (prefix !== undefined && isNumberUnder(t, prefix))
 }
+
+const inputNumberTag = (input: ReconcileInput) =>
+  numberTag(
+    input.invoices.map((i) => i.number),
+    input.numberPrefix
+  )
 
 const ownNumber =
   (inv: ReconcileInvoice): NumberTag =>
@@ -328,13 +338,13 @@ function reconcileOne(
  * sent. Each takes the unassigned finished entries in `(previous sent, this
  * sent]`, except that an entry tagged with an invoice's number goes to that
  * invoice whenever it was logged, and an invoice with tagged entries takes only
- * those. A tag under the project's prefix for a number not yet raised keeps its
- * entry out of every window. Invoices that bill nothing are skipped and close no window; a flagged
+ * those. A tag of the project's prefix and digits, for a number not yet raised,
+ * keeps its entry out of every window. Invoices that bill nothing are skipped and close no window; a flagged
  * invoice still closes its window but takes no entries.
  */
 export function reconcile(
   input: ReconcileInput,
-  isNumber: NumberTag = numberTag(input)
+  isNumber: NumberTag = inputNumberTag(input)
 ): ReconcileResult[] {
   const m = matcher(input.project, input.catalogue)
   const pool = unassigned(input, input.ledgerEntryIds)
@@ -391,7 +401,7 @@ export function reconcileDecided(
   const assigned = new Set(input.ledgerEntryIds)
   const pool = unassigned(input, assigned)
   const sorted = sortedBySent(input.invoices)
-  const isNumber = numberTag(input)
+  const isNumber = inputNumberTag(input)
   const m = matcher(input.project, input.catalogue)
 
   const remaining: ReconcileInvoice[] = []
