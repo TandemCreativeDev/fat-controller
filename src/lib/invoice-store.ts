@@ -7,12 +7,13 @@ import {
   desc,
   eq,
   gt,
-  gte,
   inArray,
   isNotNull,
   isNull,
   lte,
   max,
+  min,
+  or,
   sql,
 } from "drizzle-orm"
 import Decimal from "decimal.js"
@@ -38,7 +39,6 @@ import { addDays, londonDate } from "@/lib/forecast"
 import {
   dueDate as dueDateOf,
   groupSeconds,
-  hoursOf,
   nextInvoiceNumber,
   numberPrefix,
   numberTaken,
@@ -84,13 +84,6 @@ export type ProblemKind =
 
 export type Problem = { kind: ProblemKind; message: string }
 
-export type Warning = {
-  kind: "logged_late"
-  count: number
-  hours: string
-  message: string
-}
-
 export type PreviewLine = {
   description: string
   seconds: number
@@ -116,7 +109,6 @@ export type InvoicePreview = {
   solidtimeTotalGbp: string | null
   differenceGbp: string | null
   entries: { id: string; seconds: number }[]
-  warnings: Warning[]
   problems: Problem[]
   fingerprint: string
 }
@@ -176,8 +168,9 @@ async function lastCompleteSync(): Promise<Date | null> {
 
 /**
  * What an invoice for the project would hold if it were created now, billing
- * every finished, unbilled entry in `(cutoff, until]`. Reads the database only:
- * it never calls Xero or Solidtime.
+ * every finished, unbilled entry in `(cutoff, until]`, and any logged late:
+ * finished and unbilled but started inside an earlier run's window. Reads the
+ * database only: it never calls Xero or Solidtime.
  */
 export async function previewInvoice(
   projectId: string,
@@ -217,7 +210,10 @@ export async function previewInvoice(
       ? db.select().from(xeroItem).where(eq(xeroItem.code, proj.xeroItemCode))
       : Promise.resolve([]),
     db
-      .select({ at: max(invoiceRun.cutoffAt) })
+      .select({
+        at: max(invoiceRun.cutoffAt),
+        firstFrom: min(invoiceRun.windowFrom),
+      })
       .from(invoiceRun)
       .where(
         and(
@@ -269,12 +265,23 @@ export async function previewInvoice(
       ? new Date(londonMidnight(startDate).getTime() - MS)
       : new Date(0))
 
+  // Time logged after an invoice passed goes on the next one, back to the
+  // project's first run: before it, and up to an invoice outside the ledger, is
+  // history an invoice the app did not make may have billed.
+  const firstFrom = lastRun?.firstFrom ?? null
+  const loggedLate = firstFrom
+    ? and(
+        gt(solidtimeTimeEntry.start, firstFrom),
+        fromInvoice ? gt(solidtimeTimeEntry.start, fromInvoice) : undefined,
+        isNotNull(solidtimeTimeEntry.end)
+      )
+    : undefined
   const inWindow = and(
     inArray(solidtimeTimeEntry.projectId, solidtimeIds),
-    gt(solidtimeTimeEntry.start, cutoff),
+    or(gt(solidtimeTimeEntry.start, cutoff), loggedLate),
     lte(solidtimeTimeEntry.start, until)
   )
-  const [entryRows, running, late, members, stProjects] = solidtimeIds.length
+  const [entryRows, running, members, stProjects] = solidtimeIds.length
     ? await Promise.all([
         db
           .select({
@@ -300,24 +307,6 @@ export async function previewInvoice(
           .where(and(inWindow, isNull(solidtimeTimeEntry.end))),
         db
           .select({
-            count: sql<number>`count(*)::int`,
-            seconds: sql<number>`coalesce(sum(${solidtimeTimeEntry.durationSeconds}), 0)::int`,
-          })
-          .from(solidtimeTimeEntry)
-          .where(
-            and(
-              inArray(solidtimeTimeEntry.projectId, solidtimeIds),
-              lte(solidtimeTimeEntry.start, cutoff),
-              startDate
-                ? gte(solidtimeTimeEntry.start, londonMidnight(startDate))
-                : undefined,
-              isNotNull(solidtimeTimeEntry.end),
-              gt(solidtimeTimeEntry.durationSeconds, 0),
-              notBilled
-            )
-          ),
-        db
-          .select({
             userId: solidtimeMember.userId,
             name: solidtimeMember.name,
           })
@@ -327,7 +316,7 @@ export async function previewInvoice(
           .from(solidtimeProject)
           .where(inArray(solidtimeProject.id, solidtimeIds)),
       ])
-    : [[], [], [{ count: 0, seconds: 0 }], [], []]
+    : [[], [], [], []]
 
   // A first invoice's window opens just before its earliest entry, so its tag starts on that day.
   const earliest = entryRows.reduce<Date | null>(
@@ -453,17 +442,6 @@ export async function previewInvoice(
         ? null
         : difference(priced.totalGbp, solidtimeTotalGbp),
     entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
-    warnings:
-      late[0].count > 0
-        ? [
-            {
-              kind: "logged_late" as const,
-              count: late[0].count,
-              hours: hoursOf(late[0].seconds),
-              message: `${late[0].count} ${late[0].count === 1 ? "entry" : "entries"} (${hoursOf(late[0].seconds)} hours) logged after an invoice passed ${late[0].count === 1 ? "it is" : "them are"} not on any invoice.`,
-            },
-          ]
-        : [],
     problems,
   }
   const fingerprint = createHash("sha256")
