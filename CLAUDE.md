@@ -29,7 +29,7 @@ pnpm gates          # typecheck, lint, test, build → PASS or FAIL: <step> (nee
 - Never point local work or tests at Neon. Never print or commit `.env*` contents (except `.env.example`).
 - Every page and server action calls `requireDirector()`; the proxy is only optimistic.
 - Xero access is read-only and never happens on page load: only the sync route calls Xero.
-- Never edit a pushed migration; keep migrations backward-compatible with the deploy still serving.
+- Never edit a migration that has reached `main` (production runs it on deploy); keep those backward-compatible with the deploy still serving. A migration on an unmerged branch is still a draft: fix it in place, in the PR that owns it, rather than adding a migration that undoes it.
 - Read env through `src/env.ts`; build auth URLs from `baseUrl`, never `env.BETTER_AUTH_URL`.
 - Money is `numeric(14,2)` GBP; never do money arithmetic in floats in components.
 - The MCP analyst (`/api/mcp`) reads, and writes only small, fiddly entries a director would otherwise copy across by hand (such as a bill's total from an email). Each write tool is listed in `WRITE_TOOLS` in `src/lib/mcp/coverage.ts` and reuses the same `src/lib/*-store.ts` function as the page's server action. Free SQL (`run_query`) stays on the read-only `fc_analyst` role.
