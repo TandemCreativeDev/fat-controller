@@ -377,13 +377,20 @@ describe("previewInvoice: the window", () => {
       .from(invoiceRun)
       .where(eq(invoiceRun.id, runId))
     await addXeroInvoice("99-901-I01", "2026-03-10", run.xeroId!)
-    await addRun({ cutoffAt: "2026-03-05T12:00:00Z", number: "99-901-I02" })
-    await addXeroInvoice("99-901-I02", "2026-03-10")
 
     const preview = await fresh()
 
     expect(preview.window.from).toBe("2026-03-10T12:00:00.000Z")
     expect(preview.entries.map((e) => e.id)).toEqual([sameDay])
+  })
+
+  it("cuts at the end of the day of an outside invoice reusing a run's number", async () => {
+    await addRun({ cutoffAt: "2026-03-10T12:00:00Z", number: "99-901-I01" })
+    await addXeroInvoice("99-901-I01", "2026-03-14")
+
+    const preview = await fresh()
+
+    expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
   })
 
   it("opens a first invoice's window just before its earliest entry, and tags from that day", async () => {

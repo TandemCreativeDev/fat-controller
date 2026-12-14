@@ -129,8 +129,8 @@ const isLive = (status: string) => status !== "DELETED" && status !== "VOIDED"
 const endOfLondonDay = (date: string) =>
   new Date(londonMidnight(addDays(date, 1)).getTime() - MS)
 
-/** Xero invoices the ledger holds: their run's exact cutoff counts, not the end of their day. */
-const notInLedger = sql`not exists (select 1 from invoice_run r where r.xero_invoice_id = ${vForecastSalesInvoice.invoiceId} or upper(r.xero_invoice_number) = upper(${vForecastSalesInvoice.invoiceNumber}))`
+/** Xero invoices the ledger holds, by id (or by number while a run is pending): their run's exact cutoff counts, not the end of their day. */
+const notInLedger = sql`not exists (select 1 from invoice_run r where r.xero_invoice_id = ${vForecastSalesInvoice.invoiceId} or (r.xero_invoice_id is null and upper(r.xero_invoice_number) = upper(${vForecastSalesInvoice.invoiceNumber})))`
 
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
 
