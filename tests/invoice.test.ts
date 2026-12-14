@@ -502,9 +502,58 @@ describe("previewInvoice: the window", () => {
     expect(preview.entries.map((e) => e.id)).toEqual([after])
     expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
     expect(preview.warnings).toEqual([
-      expect.objectContaining({ kind: "logged_late", count: 1 }),
       expect.objectContaining({ kind: "flagged_invoices", count: 1 }),
     ])
+  })
+
+  it("bills late time in an app window that a later reconciled invoice follows, but not inside that invoice's window", async () => {
+    await addRun({
+      windowFrom: "2026-01-31T18:00:00Z",
+      cutoffAt: "2026-02-28T18:00:00Z",
+      number: "99-901-I01",
+    })
+    const reconciled = await addRun({
+      windowFrom: "2026-02-28T18:00:00Z",
+      cutoffAt: "2026-03-10T18:00:00Z",
+      number: "99-901-I02",
+    })
+    await db
+      .update(invoiceRun)
+      .set({ source: "reconciled" })
+      .where(eq(invoiceRun.id, reconciled))
+    const late = await addEntry({ start: "2026-02-10T09:00:00Z" })
+    await addEntry({ start: "2026-03-05T09:00:00Z" })
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([late])
+  })
+
+  it("bills late time only from the app's own runs, never from reconciled history", async () => {
+    const history = await addEntry({ start: "2026-03-05T09:00:00Z" })
+    const late = await addEntry({ start: "2026-03-15T09:00:00Z" })
+    const reconciled = await addRun({
+      windowFrom: "1970-01-01T00:00:00Z",
+      cutoffAt: "2026-03-10T12:00:00Z",
+      number: "99-901-I01",
+    })
+    await db
+      .update(invoiceRun)
+      .set({ source: "reconciled" })
+      .where(eq(invoiceRun.id, reconciled))
+
+    expect((await fresh()).entries.map((e) => e.id)).toEqual([late])
+
+    await addRun({
+      windowFrom: "2026-03-10T12:00:00Z",
+      cutoffAt: "2026-03-20T12:00:00Z",
+      number: "99-901-I02",
+    })
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([late])
+    expect(preview.entries.map((e) => e.id)).not.toContain(history)
   })
 
   it("leaves out the time of a matched invoice the reconcile has yet to record", async () => {
