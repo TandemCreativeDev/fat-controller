@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto"
 
-import { sql } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { afterAll, beforeEach, describe, expect, it } from "vitest"
 
 import { db, pool } from "@/db"
-import { invoiceRun, invoiceRunEntry, project } from "@/db/schema"
+import {
+  invoiceRun,
+  invoiceRunEntry,
+  project,
+  user,
+  xeroItem,
+} from "@/db/schema"
 
 const from = new Date("2026-03-01T00:00:00Z")
 const to = new Date("2026-03-15T00:00:00Z")
@@ -32,7 +38,7 @@ const entry = (
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate invoice_run, invoice_run_entry, project restart identity cascade`
+    sql`truncate invoice_run, invoice_run_entry, project, xero_item, "user" restart identity cascade`
   )
   const [p] = await db
     .insert(project)
@@ -104,5 +110,50 @@ describe("invoice ledger constraints", () => {
     await expect(
       db.insert(invoiceRunEntry).values(entry(r.id))
     ).resolves.toBeDefined()
+  })
+})
+
+describe("invoice ledger deletes", () => {
+  it("refuses to delete a project that has a run", async () => {
+    await db.insert(invoiceRun).values(run())
+    await expect(
+      db.delete(project).where(eq(project.id, projectId))
+    ).rejects.toMatchObject(violates("invoice_run_project_id_project_id_fkey"))
+  })
+
+  it("keeps a run when the user who created it is deleted", async () => {
+    const [u] = await db
+      .insert(user)
+      .values({ id: randomUUID(), name: "Example", email: "a@example.com" })
+      .returning({ id: user.id })
+    const r = run({ createdBy: u.id })
+    await db.insert(invoiceRun).values(r)
+
+    await db.delete(user).where(eq(user.id, u.id))
+    const [kept] = await db
+      .select({ createdBy: invoiceRun.createdBy })
+      .from(invoiceRun)
+      .where(eq(invoiceRun.id, r.id))
+    expect(kept).toEqual({ createdBy: null })
+  })
+
+  it("deletes a run's entries with the run", async () => {
+    const r = run()
+    await db.insert(invoiceRun).values(r)
+    await db.insert(invoiceRunEntry).values([entry(r.id), entry(r.id)])
+
+    await db.delete(invoiceRun).where(eq(invoiceRun.id, r.id))
+    expect(await db.select().from(invoiceRunEntry)).toEqual([])
+  })
+})
+
+describe("xero item cache", () => {
+  const item = (code: string) => ({ itemId: randomUUID(), code, raw: {} })
+
+  it("keeps item codes unique", async () => {
+    await db.insert(xeroItem).values([item("ITEM-1"), item("ITEM-2")])
+    await expect(
+      db.insert(xeroItem).values(item("ITEM-1"))
+    ).rejects.toMatchObject(violates("xero_item_code_key"))
   })
 })
