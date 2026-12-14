@@ -21,6 +21,7 @@ import {
 } from "@/lib/solidtime/tags"
 import { firstError } from "@/lib/form"
 import { formatDays } from "@/lib/format"
+import { ROUNDING_DIRECTIONS } from "@/lib/invoice"
 
 const refresh = () => revalidatePath("/invoices")
 
@@ -28,6 +29,7 @@ const createForm = z.object({
   projectId: z.uuid(),
   until: z.iso.datetime(),
   fingerprint: z.string().min(1),
+  direction: z.enum(ROUNDING_DIRECTIONS).default("nearest"),
 })
 
 /** Create the draft invoice the page previewed, if it is still what Xero would get. */
@@ -38,11 +40,14 @@ export async function createDraftInvoice(
   const director = await requireDirector()
   const parsed = createForm.safeParse(Object.fromEntries(data))
   if (!parsed.success) return { ok: false, message: firstError(parsed.error) }
-  const { projectId, until, fingerprint } = parsed.data
-  const result = await createInvoice(projectId, new Date(until), fingerprint, {
-    source: "manual",
-    userId: director.id,
-  })
+  const { projectId, until, fingerprint, direction } = parsed.data
+  const result = await createInvoice(
+    projectId,
+    new Date(until),
+    fingerprint,
+    { source: "manual", userId: director.id },
+    direction
+  )
   refresh()
   if (!result.ok)
     return {
