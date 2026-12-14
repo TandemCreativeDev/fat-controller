@@ -16,6 +16,7 @@ import {
   notInArray,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm"
 import Decimal from "decimal.js"
 import { z } from "zod"
@@ -141,6 +142,14 @@ export type InvoicePreview = {
 const rawRateSchema = z.looseObject({ billable_rate: z.number().nullish() })
 
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
+
+/**
+ * Whether the entry carries a tag naming an invoice under the number prefix,
+ * as the reconcile reads them: the prefix then digits, or the number of an
+ * invoice Xero or the ledger holds.
+ */
+export const taggedForANumber = (prefix: SQL) =>
+  sql`exists (select 1 from ${solidtimeTag} t where ${solidtimeTimeEntry.raw}->'tags' ? t.id::text and upper(left(t.name, length(${prefix}))) = upper(${prefix}) and (substr(t.name, length(${prefix}) + 1) ~ '^[0-9]+$' or exists (select 1 from xero_invoice x where x.type = 'ACCREC' and upper(x.invoice_number) = upper(t.name)) or exists (select 1 from invoice_run r where upper(r.xero_invoice_number) = upper(t.name) and r.status in ('pending', 'created', 'tagged', 'released'))))`
 
 /**
  * Entries that must be billed whatever their start: those a live run left out
@@ -378,6 +387,8 @@ export async function previewInvoice(
   const loggedLate = and(
     gt(solidtimeTimeEntry.start, lateFloor),
     isNotNull(solidtimeTimeEntry.end),
+    // Time tagged for another invoice belongs to that one.
+    prefix ? sql`not ${taggedForANumber(sql`${prefix}`)}` : undefined,
     ...reconciled
       .filter((r) => appFrom && r.cutoffAt > appFrom)
       .map((r) =>

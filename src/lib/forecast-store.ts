@@ -1,6 +1,6 @@
 import "server-only"
 
-import { and, asc, desc, eq, gte, inArray, isNotNull } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNotNull, sql } from "drizzle-orm"
 
 import { db } from "@/db"
 import {
@@ -60,6 +60,8 @@ import {
   type StoredBill,
 } from "@/lib/forecast"
 import type { ForecastPackInput } from "@/lib/forecast-pack"
+import { numberPrefix } from "@/lib/invoice"
+import { taggedForANumber } from "@/lib/invoice-store"
 import { reconcileReport } from "@/lib/reconcile-store"
 import { getSettings } from "@/lib/settings-store"
 import type { Settings } from "@/lib/settings"
@@ -320,6 +322,7 @@ export async function loadForecastInput(
     balances,
     cursor,
     reconcile,
+    numberTagged,
   ] = await Promise.all([
     db.select().from(project),
     db.select().from(projectSolidtime),
@@ -401,6 +404,20 @@ export async function loadForecastInput(
         )
       ),
     reconcileReport(),
+    db
+      .selectDistinct({ id: solidtimeTimeEntry.id })
+      .from(solidtimeTimeEntry)
+      .innerJoin(
+        projectSolidtime,
+        eq(projectSolidtime.solidtimeProjectId, solidtimeTimeEntry.projectId)
+      )
+      .innerJoin(project, eq(project.id, projectSolidtime.projectId))
+      .where(
+        and(
+          isNotNull(project.code),
+          taggedForANumber(sql`${project.code} || ${numberPrefix("")}`)
+        )
+      ),
   ])
 
   const roles = rolesOf(settings)
@@ -524,6 +541,7 @@ export async function loadForecastInput(
         .filter((d) => d.runStatus === "released")
         .map((d) => d.timeEntryId),
     ],
+    numberTaggedEntryIds: numberTagged.map((e) => e.id),
     flaggedSentAt: Object.fromEntries(
       reconcile.flatMap((p) => {
         const sent = p.rows

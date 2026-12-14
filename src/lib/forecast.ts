@@ -658,6 +658,8 @@ export type ForecastInput = {
   freedEntryIds?: string[]
   /** Per project, the latest sent time of its flagged invoices: a freed entry that started by then is left to them. */
   flaggedSentAt?: Record<string, string>
+  /** Entries tagged for an invoice under their project's code: time logged late among them belongs to that invoice. */
+  numberTaggedEntryIds?: string[]
   overrides: OverrideInput[]
   /** Classified lines from at least three complete months before this one. */
   cash: CashLine[]
@@ -1022,13 +1024,14 @@ function unbilledDays(
   const deferred = new Set(runs.flatMap((r) => r.deferredEntryIds))
   const freed = new Set(input.freedEntryIds ?? [])
   const flaggedAt = input.flaggedSentAt?.[project.id]
+  const numbered = new Set(input.numberTaggedEntryIds ?? [])
   const late = lateBillable(input, project.id)
   const afterHold = (e: TimeEntryInput) =>
     !flaggedAt || new Date(e.start) > new Date(flaggedAt)
   const billable = (e: TimeEntryInput) =>
     deferred.has(e.id) ||
     (freed.has(e.id) && afterHold(e)) ||
-    (late(e) && afterHold(e))
+    (late(e) && afterHold(e) && !numbered.has(e.id))
   const perDay = new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
   const out = new Map<string, Dec>()
   for (const e of input.entries) {
