@@ -17,6 +17,7 @@ const schema = z.object({
   XERO_CLIENT_ID: optional(z.string().min(1)),
   XERO_CLIENT_SECRET: optional(z.string().min(1)),
   TOKEN_ENCRYPTION_KEY: optional(z.string().min(1)),
+  XERO_TENANT_ID: optional(z.string().min(1)),
   CRON_SECRET: optional(z.string().min(16)),
   // Solidtime (forecast). Optional so the app runs before it is set up.
   SOLIDTIME_API_URL: optional(z.url()),

@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto"
 import { cookies } from "next/headers"
 import { NextResponse, type NextRequest } from "next/server"
 
+import { env } from "@/env"
 import { getDirector } from "@/lib/session"
 import { exchangeCode, listTenants, saveConnection } from "@/lib/xero/tokens"
 
@@ -53,8 +54,17 @@ export async function GET(request: NextRequest) {
     const tenants = await listTenants(tokens.access_token)
     if (tenants.length === 0)
       return settings(request, { xero: "error", reason: "no-organisation" })
-    // One organisation per app (spec). If several were authorised, the first is used and named on the settings page.
-    const tenant = tenants[0]
+    // One organisation per app (spec). If several were authorised, XERO_TENANT_ID picks one, else the first is used.
+    const tenant = env.XERO_TENANT_ID
+      ? tenants.find((t) => t.tenantId === env.XERO_TENANT_ID)
+      : tenants[0]
+    if (!tenant) {
+      const names = tenants.map((t) => t.tenantName ?? "unnamed").join(", ")
+      return settings(request, {
+        xero: "error",
+        reason: `tenant: XERO_TENANT_ID matches none of the authorised organisations (${names})`,
+      })
+    }
     step = "save"
     await saveConnection({
       tenantId: tenant.tenantId,
