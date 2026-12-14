@@ -309,4 +309,33 @@ describe("runSync", () => {
     const rows = await db.select().from(xeroItem)
     expect(rows.map((r) => r.code)).toEqual(["ITEM-1"])
   })
+
+  it("follows two items that swap codes", async () => {
+    await runSync("manual", 60_000)
+    items = [
+      { ...item(1, 100), Code: "ITEM-2" },
+      { ...item(2, 250), Code: "ITEM-1" },
+    ]
+    mockXero()
+    expect((await runSync("cron", 60_000)).status).toBe("done")
+    const rows = await db.select().from(xeroItem)
+    expect(
+      Object.fromEntries(rows.map((r) => [r.code, r.salesUnitPrice]))
+    ).toEqual({ "ITEM-1": "250.0000", "ITEM-2": "100.0000" })
+  })
+
+  it("lets a new item take the code of one renamed in Xero", async () => {
+    await runSync("manual", 60_000)
+    items = [
+      { ...item(3, 90), Code: "ITEM-1" },
+      { ...item(1, 100), Code: "ITEM-1-OLD" },
+      item(2, 250),
+    ]
+    mockXero()
+    expect((await runSync("cron", 60_000)).status).toBe("done")
+    const rows = await db.select().from(xeroItem)
+    expect(
+      Object.fromEntries(rows.map((r) => [r.code, r.itemId.slice(-1)]))
+    ).toEqual({ "ITEM-1": "3", "ITEM-1-OLD": "1", "ITEM-2": "2" })
+  })
 })

@@ -7,7 +7,6 @@ import {
   eq,
   getColumns,
   inArray,
-  notInArray,
   sql,
   type InferInsertModel,
   type SQL,
@@ -147,16 +146,10 @@ export const RESOURCES = [
     paged: false,
     incremental: false,
     schema: rec.itemSchema,
-    // Xero returns every item, so drop the ones it deleted: their codes can be reused.
+    // Xero returns every item, so replace the cache: codes can move between items.
     save: async (tx, rs) => {
-      const items = rs.map(rec.mapItem)
-      await tx.delete(xeroItem).where(
-        notInArray(
-          xeroItem.itemId,
-          items.map((i) => i.itemId)
-        )
-      )
-      await upsert(tx, xeroItem, xeroItem.itemId, items)
+      await tx.delete(xeroItem)
+      if (rs.length) await tx.insert(xeroItem).values(rs.map(rec.mapItem))
     },
   }),
   resource({
