@@ -110,7 +110,7 @@ export async function XeroCard({
               action={rebuildPastInvoices}
               submit="Rebuild past invoices"
               variant="outline"
-              confirm="Fetch all Solidtime time again and rebuild the ledger for past invoices? Settled invoices and the drafts this app created stay."
+              confirm="Fetch all Solidtime time again and rebuild the ledger for past invoices from scratch? Every invoice you settled is forgotten and matched again automatically. Drafts this app created stay."
               className="self-start"
             />
 
