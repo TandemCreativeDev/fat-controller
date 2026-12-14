@@ -42,7 +42,7 @@ export const WARNING_LINKS: Record<
   invoice_missed: { href: "/settings/projects", label: "Skip the date" },
   // Past invoices on the Invoices page match it to the time it billed.
   invoice_no_ledger: {
-    href: "/invoices#past-invoices",
+    href: "/invoices?tab=past",
     label: "See why in Past invoices",
   },
   // The time was deleted in Solidtime, so there's nothing to set here.

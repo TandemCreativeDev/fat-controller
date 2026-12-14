@@ -20,6 +20,12 @@ const run = (over: Partial<InvoicingRun>): InvoicingRun => ({
   ...over,
 })
 
+const render = async (tab: string) => {
+  const { default: InvoicesPage } = await import("@/app/(app)/invoices/page")
+  const el = await InvoicesPage({ searchParams: Promise.resolve({ tab }) })
+  return renderToStaticMarkup(createElement(() => el))
+}
+
 const page: InvoicingPage = {
   today: "2026-03-10",
   projects: [],
@@ -42,6 +48,7 @@ const page: InvoicingPage = {
       projectId: "22222222-2222-4222-8222-222222222222",
       code: "99-901",
       name: "Example Build",
+      roundingBalanceDays: "0.0000",
       invoices: [
         {
           invoiceId: "55555555-5555-4555-8555-555555555555",
@@ -53,6 +60,8 @@ const page: InvoicingPage = {
           reason: null,
           invoicedDays: "3",
           trackedDays: "3",
+          exactDays: "3.1000",
+          roundingDays: null,
           decision: null,
           recorded: false,
           heldBy: "99-901-I01",
@@ -68,11 +77,7 @@ vi.mock("next/cache", () => ({ revalidatePath: () => undefined }))
 
 describe("the Invoices page", () => {
   it("says why a released run was released, and offers a retry only while its tag is on", async () => {
-    const { default: InvoicesPage } = await import("@/app/(app)/invoices/page")
-
-    const html = renderToStaticMarkup(
-      createElement(await InvoicesPage().then((el) => () => el))
-    )
+    const html = await render("runs")
 
     expect(html).toContain("Released: deleted in Xero")
     expect(html).toContain("Released: voided in Xero")
@@ -81,11 +86,7 @@ describe("the Invoices page", () => {
   })
 
   it("does not show Matched for an invoice whose entries another run holds", async () => {
-    const { default: InvoicesPage } = await import("@/app/(app)/invoices/page")
-
-    const html = renderToStaticMarkup(
-      createElement(await InvoicesPage().then((el) => () => el))
-    )
+    const html = await render("past")
 
     expect(html).toContain("Not recorded")
     expect(html).toContain("its time is already on 99-901-I01 in the ledger")

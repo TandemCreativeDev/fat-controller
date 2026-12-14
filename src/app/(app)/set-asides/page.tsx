@@ -63,7 +63,7 @@ export default async function SetAsidesPage() {
           the time entries they billed, so their days and contractor cost come
           from the dates between invoices. See{" "}
           <Link
-            href="/invoices#past-invoices"
+            href="/invoices?tab=past"
             className="underline underline-offset-4"
           >
             Past invoices
