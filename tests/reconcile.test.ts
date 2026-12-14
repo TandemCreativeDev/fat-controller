@@ -423,6 +423,48 @@ describe("applyReconcile", () => {
     })
   })
 
+  it("flags invoices sharing a number in any case, and still reconciles other projects", async () => {
+    for (let d = 2; d <= 7; d++) await addDay(d)
+    const first = await addInvoice({
+      number: "99-901-I01",
+      sentOn: 4,
+      days: "3",
+    })
+    const second = await addInvoice({
+      number: "99-901-i01",
+      sentOn: 7,
+      days: "3",
+    })
+    const [other] = await db
+      .insert(project)
+      .values({ code: "99-902", name: "Other Build", xeroItemCode: "DAY" })
+      .returning({ id: project.id })
+    await db
+      .insert(projectSolidtime)
+      .values({ solidtimeProjectId: ST_SECOND, projectId: other.id })
+    await addDay(9, { projectId: ST_SECOND })
+    const elsewhere = await addInvoice({
+      number: "99-902-I01",
+      sentOn: 9,
+      days: "1",
+    })
+
+    expect(await applyReconcile()).toMatchObject({
+      status: "done",
+      recorded: 1,
+    })
+
+    const runs = await reconciledRuns()
+    expect(runs.map((r) => r.xeroInvoiceId)).toEqual([elsewhere])
+    const rows = (await reconcileReport(projectId))[0].rows
+    for (const invoiceId of [first, second])
+      expect(rows.find((r) => r.invoiceId === invoiceId)).toMatchObject({
+        outcome: "flagged",
+        reason: "another invoice in Xero has the same number",
+        entryIds: [],
+      })
+  })
+
   it("records nothing for an invoice whose number a pending run holds", async () => {
     for (let d = 2; d <= 4; d++) await addDay(d)
     await addInvoice({ number: "99-901-I01", sentOn: 4, days: "3" })
