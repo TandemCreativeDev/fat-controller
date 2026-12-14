@@ -43,7 +43,9 @@ import {
   numberPrefix,
   numberTaken,
   priceLines,
+  renderTagName,
   solidtimeTotalOf,
+  TagTemplateError,
   difference,
 } from "@/lib/invoice"
 import { getSettings } from "@/lib/settings-store"
@@ -78,6 +80,7 @@ export type ProblemKind =
   | "timer_running"
   | "no_entries"
   | "sync_stale"
+  | "invalid_tag_template"
 
 export type Problem = { kind: ProblemKind; message: string }
 
@@ -334,6 +337,8 @@ export async function previewInvoice(
   const windowFrom =
     previous ?? (earliest ? new Date(earliest.getTime() - MS) : cutoff)
 
+  const existing = [...xeroNumbers, ...runNumbers]
+
   const problems: Problem[] = []
   const problem = (kind: ProblemKind, message: string) =>
     problems.push({ kind, message })
@@ -380,6 +385,19 @@ export async function previewInvoice(
   if (!syncedAt || londonDate(syncedAt) < today)
     problem("sync_stale", "Xero and Solidtime have not both synced today.")
 
+  const invoiceNumber = code ? nextInvoiceNumber(code, existing) : null
+  if (invoiceNumber)
+    try {
+      renderTagName(proj.invoiceTagTemplate, {
+        start: londonDate(new Date(windowFrom.getTime() + MS)),
+        end: londonDate(until),
+        number: invoiceNumber,
+      })
+    } catch (err) {
+      if (!(err instanceof TagTemplateError)) throw err
+      problem("invalid_tag_template", err.message)
+    }
+
   const split = proj.invoiceLineSplit
   const names = new Map(members.map((m) => [m.userId, m.name]))
   const priced = priceLines(
@@ -410,7 +428,6 @@ export async function previewInvoice(
     }))
   )
 
-  const existing = [...xeroNumbers, ...runNumbers]
   const body = {
     projectId,
     projectName: proj.name,
@@ -420,7 +437,7 @@ export async function previewInvoice(
     window: { from: windowFrom.toISOString(), to: until.toISOString() },
     invoiceDate: today,
     dueDate: dueDateOf(today, proj.paymentTermsDays),
-    invoiceNumber: code ? nextInvoiceNumber(code, existing) : null,
+    invoiceNumber,
     lines: priced.lines.map((l) => ({
       description: split === "member" ? (names.get(l.key) ?? l.key) : proj.name,
       seconds: l.seconds,
