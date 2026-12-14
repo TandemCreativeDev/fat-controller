@@ -339,7 +339,6 @@ export async function previewInvoice(
             projectId: solidtimeTimeEntry.projectId,
             start: solidtimeTimeEntry.start,
             seconds: solidtimeTimeEntry.durationSeconds,
-            start: solidtimeTimeEntry.start,
           })
           .from(solidtimeTimeEntry)
           .where(
