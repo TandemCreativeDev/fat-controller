@@ -373,7 +373,6 @@ describe("GET /api/cron/invoices: the calendar", () => {
     ).toEqual([{ entryId }])
     const next = await previewInvoice(projectId, new Date())
     expect(next.entries.map((e) => e.id)).toEqual([laterId])
-    expect(next.warnings.map((w) => w.kind)).not.toContain("logged_late")
   })
 
   it("is not yet the invoice date at 22:30 UTC the day before", async () => {

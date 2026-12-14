@@ -126,7 +126,7 @@ export type InvoicePreview = {
   solidtimeTotalGbp: string | null
   differenceGbp: string | null
   entries: { id: string; seconds: number }[]
-  /** How many of the entries started before the window: timers an earlier run left running. */
+  /** How many of the entries started before the window: timers an earlier run left running, and time logged late. */
   carriedOver: number
   warnings: Warning[]
   problems: Problem[]
