@@ -52,9 +52,12 @@ import {
   numberTaken,
   priceLines,
   renderTagName,
+  ROUNDING_DIRECTIONS,
+  type RoundingDirection,
   solidtimeTotalOf,
   TagTemplateError,
   difference,
+  exactDays,
 } from "@/lib/invoice"
 import {
   markCreated,
@@ -113,6 +116,13 @@ export type PreviewLine = {
   totalGbp: string
 }
 
+/** What the invoice bills if its days go this way. */
+export type RoundingOption = {
+  direction: RoundingDirection
+  totalDays: string
+  totalGbp: string
+}
+
 export type InvoicePreview = {
   projectId: string
   projectName: string
@@ -126,8 +136,14 @@ export type InvoicePreview = {
   invoiceDate: string
   dueDate: string
   invoiceNumber: string | null
+  /** Which way these lines' days were rounded. */
+  direction: RoundingDirection
   lines: PreviewLine[]
   totalDays: string
+  /** The entries' days before rounding. */
+  exactDays: string
+  /** The invoice each way of rounding gives, nearest first. */
+  roundings: RoundingOption[]
   totalGbp: string
   solidtimeTotalGbp: string | null
   differenceGbp: string | null
@@ -300,7 +316,8 @@ export async function lastCompleteSync(): Promise<Date | null> {
  */
 export async function previewInvoice(
   projectId: string,
-  until: Date
+  until: Date,
+  direction: RoundingDirection = "nearest"
 ): Promise<InvoicePreview> {
   const [proj] = await db
     .select()
@@ -550,18 +567,23 @@ export async function previewInvoice(
 
   const split = proj.invoiceLineSplit
   const names = new Map(members.map((m) => [m.userId, m.name]))
-  const priced = priceLines(
-    groupSeconds(
-      entryRows.map((e) => ({ userId: e.userId, seconds: e.seconds })),
-      split
-    ),
-    {
+  const groups = groupSeconds(
+    entryRows.map((e) => ({ userId: e.userId, seconds: e.seconds })),
+    split
+  )
+  const price = (d: RoundingDirection) =>
+    priceLines(groups, {
       hoursPerDay: settings.hours_per_day,
       rounding: settings.invoice_day_rounding,
+      direction: d,
       chargeRateGbp: proj.chargeRateGbp ?? 0,
       maxDays: proj.maxDaysPerInvoice,
-    }
-  )
+    })
+  const priced = price(direction)
+  const roundings = ROUNDING_DIRECTIONS.map((d) => {
+    const { totalDays, totalGbp } = price(d)
+    return { direction: d, totalDays, totalGbp }
+  })
 
   const secondsByProject = new Map<string, number>()
   for (const e of entryRows)
@@ -612,6 +634,25 @@ export async function previewInvoice(
     invoiceDate: today,
     dueDate: dueDateOf(today, proj.paymentTermsDays),
     invoiceNumber,
+    roundings,
+    exactDays: exactDays(
+      entryRows.reduce((t, e) => t + e.seconds, 0),
+      settings.hours_per_day
+    ),
+    solidtimeTotalGbp,
+    entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
+    carriedOver: entryRows.filter((e) => e.start <= cutoff && !e.tagged).length,
+    warnings,
+    problems,
+  }
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify(body))
+    .digest("hex")
+  // Signed before rounding one way: `roundings` holds every way's totals, so
+  // each choice shares the fingerprint.
+  return {
+    ...body,
+    direction,
     lines: priced.lines.map((l) => ({
       description: split === "member" ? (names.get(l.key) ?? l.key) : proj.name,
       seconds: l.seconds,
@@ -621,20 +662,12 @@ export async function previewInvoice(
     })),
     totalDays: priced.totalDays,
     totalGbp: priced.totalGbp,
-    solidtimeTotalGbp,
     differenceGbp:
       solidtimeTotalGbp === null
         ? null
         : difference(priced.totalGbp, solidtimeTotalGbp),
-    entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
-    carriedOver: entryRows.filter((e) => e.start <= cutoff && !e.tagged).length,
-    warnings,
-    problems,
+    fingerprint,
   }
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify(body))
-    .digest("hex")
-  return { ...body, fingerprint }
 }
 
 export type Actor =
@@ -670,12 +703,13 @@ async function createLocked(
   projectId: string,
   until: Date,
   fingerprint: string,
-  actor: Actor
+  actor: Actor,
+  direction: RoundingDirection
 ): Promise<CreateResult> {
   await settlePendingRuns()
   await applyReconcileLocked()
 
-  const preview = await previewInvoice(projectId, until)
+  const preview = await previewInvoice(projectId, until, direction)
   if (preview.fingerprint !== fingerprint)
     return refuse("changed", "The invoice changed since it was previewed.")
   if (preview.problems.length)
@@ -801,10 +835,11 @@ export async function createInvoice(
   projectId: string,
   until: Date,
   fingerprint: string,
-  actor: Actor
+  actor: Actor,
+  direction: RoundingDirection = "nearest"
 ): Promise<CreateResult> {
   const held = await withInvoiceLease(() =>
-    createLocked(projectId, until, fingerprint, actor)
+    createLocked(projectId, until, fingerprint, actor, direction)
   )
   return held ? held.value : refuse("busy", "Another invoice is being created.")
 }

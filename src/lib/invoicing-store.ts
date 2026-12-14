@@ -1,6 +1,7 @@
 import "server-only"
 
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
+import Decimal from "decimal.js"
 
 import { db } from "@/db"
 import {
@@ -15,8 +16,18 @@ import {
   type InvoicePreview,
   type Warning,
 } from "@/lib/invoice-store"
+import {
+  ROUNDING_DIRECTIONS,
+  suggestDirection,
+  type RoundingDirection,
+} from "@/lib/invoice"
 import { nextInvoiceDate } from "@/lib/invoice-schedule"
-import type { DecisionKind, Outcome, Pattern } from "@/lib/reconcile"
+import {
+  roundingBalance,
+  type DecisionKind,
+  type Outcome,
+  type Pattern,
+} from "@/lib/reconcile"
 import { reconcileReport, type ReconcileRow } from "@/lib/reconcile-store"
 
 const RUN_LIMIT = 50
@@ -31,6 +42,12 @@ export type InvoicingProject = {
   }
   /** What the page's create button signs: the window it previewed. */
   until: string
+  /** Days tracked but left unbilled by rounding on past invoices; negative when over-billed. */
+  roundingBalanceDays: string
+  /** The balance after this invoice, for each way of rounding it. */
+  balanceAfterDays: Record<RoundingDirection, string>
+  /** The way of rounding that leaves the balance nearest zero. */
+  suggested: RoundingDirection
 }
 
 export type InvoicingRun = {
@@ -71,6 +88,10 @@ export type PastInvoice = {
   reason: string | null
   invoicedDays: string | null
   trackedDays: string | null
+  /** The tracked days before rounding. */
+  exactDays: string | null
+  /** Days left unbilled by this invoice's rounding; null when its time is not in the ledger. */
+  roundingDays: string | null
   decision: DecisionKind | null
   recorded: boolean
   /** The number of the run that already holds the entries this invoice matched, so it could not be recorded. */
@@ -81,6 +102,8 @@ export type InvoicingPastInvoices = {
   projectId: string
   code: string
   name: string
+  /** Days left unbilled by rounding over every invoice in the ledger. */
+  roundingBalanceDays: string
   invoices: PastInvoice[]
 }
 
@@ -112,6 +135,10 @@ export function reasonText(row: Pick<ReconcileRow, "reason" | "figure">) {
   return reason
 }
 
+/** Rows whose time the ledger holds, so their rounding counts. */
+const inLedger = (r: ReconcileRow) =>
+  !r.heldBy && r.outcome !== "flagged" && r.outcome !== "skipped"
+
 const toPastInvoice = (r: ReconcileRow): PastInvoice => ({
   invoiceId: r.invoiceId,
   number: r.number,
@@ -122,6 +149,11 @@ const toPastInvoice = (r: ReconcileRow): PastInvoice => ({
   reason: reasonText(r),
   invoicedDays: r.figure?.invoiced ?? null,
   trackedDays: r.figure?.tracked ?? null,
+  exactDays: r.figure?.exact ?? null,
+  roundingDays:
+    r.figure && inLedger(r)
+      ? new Decimal(r.figure.exact).minus(r.figure.invoiced).toFixed(4)
+      : null,
   decision: r.decision,
   recorded: r.recorded,
   heldBy: r.heldBy,
@@ -186,9 +218,22 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
         .orderBy(invoiceRunDeferredEntry.startedAt)
     : []
 
+  const balances = new Map(
+    report.map((p) => [p.projectId, roundingBalance(p.rows.filter(inLedger))])
+  )
   const previews = await Promise.all(
     projects.map(async (p): Promise<InvoicingProject> => {
       const { entries, warnings, ...preview } = await previewInvoice(p.id, now)
+      const balance = balances.get(p.id) ?? "0.0000"
+      const after = Object.fromEntries(
+        ROUNDING_DIRECTIONS.map((d) => [
+          d,
+          new Decimal(balance)
+            .plus(preview.exactDays)
+            .minus(preview.roundings.find((r) => r.direction === d)!.totalDays)
+            .toFixed(4),
+        ])
+      ) as Record<RoundingDirection, string>
       return {
         projectId: p.id,
         nextInvoiceDate: nextInvoiceDate(p, today),
@@ -205,6 +250,9 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
           ),
         },
         until: now.toISOString(),
+        roundingBalanceDays: balance,
+        balanceAfterDays: after,
+        suggested: suggestDirection(after),
       }
     })
   )
@@ -250,6 +298,7 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
       projectId: p.projectId,
       code: p.code,
       name: p.name,
+      roundingBalanceDays: balances.get(p.projectId) ?? "0.0000",
       invoices: p.rows
         .map(toPastInvoice)
         .sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate)),
