@@ -26,9 +26,66 @@ const render = async (tab: string) => {
   return renderToStaticMarkup(createElement(() => el))
 }
 
+const PROJECT = "22222222-2222-4222-8222-222222222222"
+const option = (
+  direction: "nearest" | "up" | "down",
+  totalDays: string,
+  totalGbp: string,
+  roundingDays: string
+) => ({ direction, totalDays, totalGbp, roundingDays })
+
 const page: InvoicingPage = {
   today: "2026-03-10",
-  projects: [],
+  projects: [
+    {
+      projectId: PROJECT,
+      nextInvoiceDate: "2026-03-14",
+      preview: {
+        projectId: PROJECT,
+        projectName: "Example Build",
+        code: "99-901",
+        contactId: null,
+        itemCode: "DAY",
+        itemSource: "project",
+        window: {
+          from: "2026-03-01T00:00:00.000Z",
+          to: "2026-03-10T12:00:00.000Z",
+        },
+        invoiceDate: "2026-03-10",
+        dueDate: "2026-04-09",
+        invoiceNumber: "99-901-I05",
+        direction: "nearest",
+        lines: [
+          {
+            description: "Example Build",
+            seconds: 28800,
+            days: "1.0000",
+            unitPriceGbp: "400.00",
+            totalGbp: "400.00",
+          },
+        ],
+        totalDays: "1.0000",
+        exactDays: "1.0667",
+        roundings: [
+          option("nearest", "1.0000", "400.00", "0.0667"),
+          option("up", "1.2500", "500.00", "-0.1833"),
+          option("down", "1.0000", "400.00", "0.0667"),
+        ],
+        totalGbp: "400.00",
+        solidtimeTotalGbp: null,
+        differenceGbp: null,
+        entryCount: 1,
+        carriedOver: 0,
+        warnings: [],
+        problems: [],
+        fingerprint: "f",
+      },
+      until: "2026-03-10T12:00:00.000Z",
+      roundingBalanceDays: "0.0667",
+      balanceAfterDays: { nearest: "0.1334", up: "-0.1166", down: "0.1334" },
+      suggested: "up",
+    },
+  ],
   runs: [
     run({ status: "released", releasedBecause: "deleted" }),
     run({
@@ -83,6 +140,21 @@ describe("the Invoices page", () => {
     expect(html).toContain("Released: voided in Xero")
     expect(html).toContain("Draft created, tagged")
     expect(html.match(/Retry tags/g)).toHaveLength(1)
+  })
+
+  it("offers each way of rounding the draft, with the suggested one chosen", async () => {
+    const html = await render("draft")
+
+    const radios = html.match(/<input[^>]*name="direction"[^>]*>/g) ?? []
+    expect(radios.map((i) => /value="(\w+)"/.exec(i)?.[1])).toEqual([
+      "nearest",
+      "up",
+      "down",
+    ])
+    expect(radios.filter((i) => /checked/.test(i))).toEqual([
+      expect.stringContaining('value="up"'),
+    ])
+    expect(html.match(/Suggested/g)).toHaveLength(1)
   })
 
   it("does not show Matched for an invoice whose entries another run holds", async () => {
