@@ -670,8 +670,8 @@ describe("the forecast's next invoice", () => {
   it("bills the days the invoice preview would", async () => {
     const today = londonDate(new Date())
     const billed = await addEntry({ start: "2026-03-05T09:00:00Z" })
-    // Before the run's window: never billed.
-    await addEntry({ start: "2026-03-04T09:00:00Z" })
+    // Before the forecast start: never billed.
+    await addEntry({ start: "2025-12-31T09:00:00Z" })
     // Logged late, inside the run's window: billed next.
     await addEntry({ start: "2026-03-09T09:00:00Z", seconds: 3.75 * HOUR })
     await addEntry({ start: "2026-03-15T09:00:00Z", seconds: 7.5 * HOUR })
