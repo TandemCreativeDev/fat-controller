@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm"
+import { asc } from "drizzle-orm"
 
 import { ActionForm } from "@/components/action-form"
 import { Field, SelectField } from "@/components/form-fields"
@@ -29,12 +29,15 @@ function ProjectForm({
   mapped,
   contacts,
   items,
+  unsold,
   solidtime,
 }: {
   row?: Project
   mapped: string[]
   contacts: Option[]
   items: Option[]
+  /** Codes of synced Xero items that are not sold, so not offered. */
+  unsold: string[]
   solidtime: SolidtimeOption[]
 }) {
   const ordered = [
@@ -47,7 +50,10 @@ function ProjectForm({
     itemCode && !items.some((i) => i.value === itemCode)
       ? [
           ...items,
-          { value: itemCode, label: `${itemCode} (not in synced items)` },
+          {
+            value: itemCode,
+            label: `${itemCode} (${unsold.includes(itemCode) ? "not sold" : "not in synced items"})`,
+          },
         ]
       : items
   return (
@@ -229,25 +235,23 @@ export default async function ProjectsPage({
         .select({ id: xeroContact.contactId, name: xeroContact.name })
         .from(xeroContact)
         .orderBy(asc(xeroContact.name)),
-      db
-        .select()
-        .from(xeroItem)
-        .where(eq(xeroItem.isSold, true))
-        .orderBy(asc(xeroItem.code)),
+      db.select().from(xeroItem).orderBy(asc(xeroItem.code)),
       db.select().from(solidtimeProject).orderBy(asc(solidtimeProject.name)),
       unmappedSolidtime(),
     ])
   const contactOptions = contacts.map((c) => ({ value: c.id, label: c.name }))
-  const itemOptions = items.map((i) => ({
-    value: i.code,
-    label: [
-      i.code,
-      i.name,
-      i.salesUnitPrice ? formatPence(i.salesUnitPrice) : "no price",
-    ]
-      .filter(Boolean)
-      .join(" · "),
-  }))
+  const itemOptions = items
+    .filter((i) => i.isSold)
+    .map((i) => ({
+      value: i.code,
+      label: [
+        i.code,
+        i.name,
+        i.salesUnitPrice ? formatPence(i.salesUnitPrice) : "no price",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    }))
   const contactName = new Map(contacts.map((c) => [c.id, c.name]))
   const today = londonDate(new Date())
   const linkedTo = (p: Project) =>
@@ -345,6 +349,7 @@ export default async function ProjectsPage({
               mapped={mapped}
               contacts={contactOptions}
               items={itemOptions}
+              unsold={items.filter((i) => !i.isSold).map((i) => i.code)}
               solidtime={solidtimeOptions}
             />
             {row && (
