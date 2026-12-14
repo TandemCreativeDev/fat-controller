@@ -190,13 +190,14 @@ async function addEntry(o: EntryOptions) {
 async function addRun(o: {
   cutoffAt: string
   number: string
+  windowFrom?: string
   entryIds?: string[]
 }) {
   const runId = randomUUID()
   await db.insert(invoiceRun).values({
     id: runId,
     projectId,
-    windowFrom: new Date("2026-01-01T00:00:00Z"),
+    windowFrom: new Date(o.windowFrom ?? "2026-01-01T00:00:00Z"),
     windowTo: new Date(o.cutoffAt),
     cutoffAt: new Date(o.cutoffAt),
     status: "created",
@@ -317,6 +318,7 @@ afterAll(async () => {
 
 describe("previewInvoice: the window", () => {
   it("bills every finished unbilled entry after the later of the last run and the last Xero invoice", async () => {
+    // Started before an invoice outside the ledger, which may have billed them.
     const lateOne = await addEntry({ start: "2026-03-09T09:00:00Z" })
     const lateTwo = await addEntry({ start: "2026-03-12T09:00:00Z" })
     const before = await addEntry({ start: "2026-03-02T09:00:00Z" })
@@ -346,18 +348,61 @@ describe("previewInvoice: the window", () => {
       [included, notBillable].sort()
     )
     expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
-    expect(preview.warnings).toEqual([
-      expect.objectContaining({ kind: "logged_late", count: 2, hours: "2.00" }),
-    ])
-    expect([lateOne, lateTwo]).not.toContain(preview.entries[0].id)
+    expect(preview.entries.map((e) => e.id)).not.toContain(lateOne)
+    expect(preview.entries.map((e) => e.id)).not.toContain(lateTwo)
     expect(preview.invoiceNumber).toBe("99-901-I03")
     expect(stubFetch).not.toHaveBeenCalled()
   })
 
+  it("bills time logged after an invoice passed for work earlier that day, once", async () => {
+    const billed = await addEntry({ start: "2026-03-10T09:00:00Z" })
+    await addRun({
+      windowFrom: "2026-03-09T18:00:00Z",
+      cutoffAt: "2026-03-10T18:00:00Z",
+      number: "99-901-I01",
+      entryIds: [billed],
+    })
+    // Typed into Solidtime after the 18:00 invoice, for work at 10:00.
+    const late = await addEntry({ start: "2026-03-10T10:00:00Z" })
+    const after = await addEntry({ start: "2026-03-11T09:00:00Z" })
+
+    const preview = await fresh()
+    expect(preview.window.from).toBe("2026-03-10T18:00:00.000Z")
+    expect(preview.entries.map((e) => e.id).sort()).toEqual(
+      [late, after].sort()
+    )
+
+    const result = await createNow()
+    expect(result.ok).toBe(true)
+    const next = await fresh()
+    expect(next.entries).toEqual([])
+    const rows = await runRows()
+    expect(rows.filter((r) => r.timeEntryId === late)).toHaveLength(1)
+  })
+
+  it("never bills time from before the project's first run", async () => {
+    const before = await addEntry({ start: "2026-03-09T09:00:00Z" })
+    await addRun({
+      windowFrom: "2026-03-09T18:00:00Z",
+      cutoffAt: "2026-03-10T18:00:00Z",
+      number: "99-901-I01",
+    })
+    const inRun = await addEntry({ start: "2026-03-10T09:00:00Z" })
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([inRun])
+    expect(preview.entries.map((e) => e.id)).not.toContain(before)
+  })
+
   it("starts after the last run when that is later than the last invoice", async () => {
-    await addEntry({ start: "2026-03-15T09:00:00Z" })
+    const billed = await addEntry({ start: "2026-03-15T09:00:00Z" })
     const later = await addEntry({ start: "2026-03-21T09:00:00Z" })
-    await addRun({ cutoffAt: "2026-03-20T12:00:00Z", number: "99-901-I01" })
+    await addRun({
+      cutoffAt: "2026-03-20T12:00:00Z",
+      number: "99-901-I01",
+      entryIds: [billed],
+    })
     await addXeroInvoice("99-901-I02", "2026-03-14")
 
     const preview = await fresh()
