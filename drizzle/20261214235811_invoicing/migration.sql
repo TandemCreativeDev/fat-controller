@@ -21,8 +21,8 @@ CREATE TABLE "invoice_run" (
 	"cutoff_at" timestamp with time zone NOT NULL,
 	"status" "invoice_run_status" DEFAULT 'pending'::"invoice_run_status" NOT NULL,
 	"source" "invoice_run_source" NOT NULL,
-	"xero_invoice_id" uuid,
-	"xero_invoice_number" text CONSTRAINT "invoice_run_xero_invoice_number_key" UNIQUE,
+	"xero_invoice_id" uuid CONSTRAINT "invoice_run_xero_invoice_id_key" UNIQUE,
+	"xero_invoice_number" text,
 	"total_gbp" numeric(14,2) NOT NULL,
 	"solidtime_total_gbp" numeric(14,2),
 	"due_date" date,
@@ -30,7 +30,8 @@ CREATE TABLE "invoice_run" (
 	"created_by" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "invoice_run_window_order" CHECK ("window_from" < "window_to"),
-	CONSTRAINT "invoice_run_created_has_invoice" CHECK ("status" not in ('created', 'tagged') or "xero_invoice_id" is not null)
+	CONSTRAINT "invoice_run_created_has_invoice" CHECK ("status" not in ('created', 'tagged') or "xero_invoice_id" is not null),
+	CONSTRAINT "invoice_run_created_has_number" CHECK ("status" not in ('created', 'tagged') or "xero_invoice_number" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE "invoice_run_entry" (
@@ -46,6 +47,8 @@ CREATE TABLE "invoice_run_entry" (
 ALTER TABLE "project" ADD COLUMN "xero_item_code" text;--> statement-breakpoint
 ALTER TABLE "project" ADD COLUMN "invoice_line_split" "invoice_line_split" DEFAULT 'single'::"invoice_line_split" NOT NULL;--> statement-breakpoint
 ALTER TABLE "project" ADD COLUMN "invoice_tag_template" text DEFAULT '{number}' NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "invoice_run_xero_invoice_number_upper_key" ON "invoice_run" (upper("xero_invoice_number"));--> statement-breakpoint
+CREATE INDEX "invoice_run_project_cutoff_at_idx" ON "invoice_run" ("project_id","cutoff_at");--> statement-breakpoint
 ALTER TABLE "invoice_run" ADD CONSTRAINT "invoice_run_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "project"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "invoice_run" ADD CONSTRAINT "invoice_run_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "invoice_run_entry" ADD CONSTRAINT "invoice_run_entry_run_id_invoice_run_id_fkey" FOREIGN KEY ("run_id") REFERENCES "invoice_run"("id") ON DELETE CASCADE;--> statement-breakpoint

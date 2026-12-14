@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "f0bfa7c9-1be9-4a9f-a8df-2283c32a12c2",
+  "id": "db61b3e7-c88e-4bd2-a193-f7713cf8a501",
   "prevIds": [
     "b5fc32d3-c26a-4c52-9f7a-6e07fb598bf9"
   ],
@@ -7031,6 +7031,55 @@
       "table": "oauth_refresh_token"
     },
     {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "upper(\"xero_invoice_number\")",
+          "isExpression": true,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_xero_invoice_number_upper_key",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "project_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "cutoff_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_project_cutoff_at_idx",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run"
+    },
+    {
       "nameExplicit": false,
       "columns": [
         "updated_by"
@@ -8270,10 +8319,10 @@
     {
       "nameExplicit": true,
       "columns": [
-        "xero_invoice_number"
+        "xero_invoice_id"
       ],
       "nullsNotDistinct": false,
-      "name": "invoice_run_xero_invoice_number_key",
+      "name": "invoice_run_xero_invoice_id_key",
       "entityType": "uniques",
       "schema": "public",
       "table": "invoice_run"
@@ -8420,6 +8469,13 @@
     {
       "value": "\"status\" not in ('created', 'tagged') or \"xero_invoice_id\" is not null",
       "name": "invoice_run_created_has_invoice",
+      "entityType": "checks",
+      "schema": "public",
+      "table": "invoice_run"
+    },
+    {
+      "value": "\"status\" not in ('created', 'tagged') or \"xero_invoice_number\" is not null",
+      "name": "invoice_run_created_has_number",
       "entityType": "checks",
       "schema": "public",
       "table": "invoice_run"

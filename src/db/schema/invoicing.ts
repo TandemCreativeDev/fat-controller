@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm"
 import {
   check,
   date,
+  index,
   integer,
   numeric,
   pgEnum,
@@ -10,6 +11,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core"
 
@@ -64,11 +66,19 @@ export const invoiceRun = pgTable(
     createdAt: tstz("created_at").notNull().defaultNow(),
   },
   (t) => [
-    unique("invoice_run_xero_invoice_number_key").on(t.xeroInvoiceNumber),
+    unique("invoice_run_xero_invoice_id_key").on(t.xeroInvoiceId),
+    uniqueIndex("invoice_run_xero_invoice_number_upper_key").on(
+      sql`upper(${t.xeroInvoiceNumber})`
+    ),
+    index("invoice_run_project_cutoff_at_idx").on(t.projectId, t.cutoffAt),
     check("invoice_run_window_order", sql`${t.windowFrom} < ${t.windowTo}`),
     check(
       "invoice_run_created_has_invoice",
       sql`${t.status} not in ('created', 'tagged') or ${t.xeroInvoiceId} is not null`
+    ),
+    check(
+      "invoice_run_created_has_number",
+      sql`${t.status} not in ('created', 'tagged') or ${t.xeroInvoiceNumber} is not null`
     ),
   ]
 )
