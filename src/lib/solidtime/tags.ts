@@ -6,9 +6,11 @@ import { z } from "zod"
 import { db } from "@/db"
 import {
   invoiceRun,
+  invoiceRunDeferredEntry,
   invoiceRunEntry,
   project,
   projectSolidtime,
+  solidtimeTimeEntry,
 } from "@/db/schema"
 import { env } from "@/env"
 import { londonDate } from "@/lib/forecast"
@@ -193,6 +195,28 @@ type TaggableRun = Pick<
   template: (typeof project.$inferSelect)["invoiceTagTemplate"]
 }
 
+/**
+ * Where to start listing the entries: Solidtime filters by an entry's start, and
+ * an entry a previous run deferred for its running timer started before this
+ * run's window opened.
+ */
+async function listFrom(windowFrom: Date, pending: string[]): Promise<Date> {
+  const [stored, deferred] = await Promise.all([
+    db
+      .select({ start: solidtimeTimeEntry.start })
+      .from(solidtimeTimeEntry)
+      .where(inArray(solidtimeTimeEntry.id, pending)),
+    db
+      .select({ start: invoiceRunDeferredEntry.startedAt })
+      .from(invoiceRunDeferredEntry)
+      .where(inArray(invoiceRunDeferredEntry.timeEntryId, pending)),
+  ])
+  const earliest = Math.min(
+    ...[...stored, ...deferred].map((r) => r.start.getTime() - 1)
+  )
+  return new Date(Math.min(windowFrom.getTime(), earliest))
+}
+
 /** Tag the entries, turning any failure into an error against each of them. */
 async function tagPending(
   run: TaggableRun,
@@ -213,7 +237,7 @@ async function tagPending(
       pending,
       tagName,
       maps.map((m) => m.id),
-      { from: run.windowFrom, to: run.windowTo }
+      { from: await listFrom(run.windowFrom, pending), to: run.windowTo }
     )
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
