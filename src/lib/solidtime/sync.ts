@@ -1,6 +1,6 @@
 import "server-only"
 
-import { and, gte, lt, min, notInArray, sql } from "drizzle-orm"
+import { and, gte, lt, notInArray, sql } from "drizzle-orm"
 import type { z } from "zod"
 
 import { db } from "@/db"
@@ -102,15 +102,9 @@ export async function syncSolidtime(): Promise<{
     if (page >= (body.meta?.last_page ?? 1) || body.data.length === 0) break
   }
 
-  const [{ earliest }] = await db
-    .select({ earliest: min(solidtimeTimeEntry.start) })
-    .from(solidtimeTimeEntry)
   const settings = await getSettings()
-  const window = syncWindow({
-    today: londonDate(new Date()),
-    startDate: settings.forecast_start_date,
-    earliestStored: earliest ? londonDate(new Date(earliest)) : null,
-  })
+  const historySynced = settings.solidtime_history_synced_at !== null
+  const window = syncWindow({ today: londonDate(new Date()), historySynced })
 
   // Fetch everything first: nothing is written unless the whole fetch succeeds.
   const entries: z.infer<typeof timeEntryPageSchema>["data"] = []
@@ -210,6 +204,11 @@ export async function syncSolidtime(): Promise<{
           : inWindow
       )
   })
+  if (!historySynced)
+    await saveSystemSetting(
+      "solidtime_history_synced_at",
+      new Date().toISOString()
+    )
 
   return { rows: entries.length, calls }
 }

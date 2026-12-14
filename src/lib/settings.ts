@@ -112,6 +112,13 @@ export const settingDefinitions = {
     schema: z.string().nullable(),
     default: null,
   },
+  solidtime_history_synced_at: {
+    label: "Solidtime history synced",
+    description:
+      "When a sync first fetched every Solidtime entry; until then each sync fetches them all.",
+    schema: z.string().nullable(),
+    default: null,
+  },
 } as const
 
 export type SettingKey = keyof typeof settingDefinitions
