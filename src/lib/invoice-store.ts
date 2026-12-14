@@ -28,7 +28,6 @@ import {
   solidtimeProject,
   solidtimeTimeEntry,
   syncCursor,
-  syncLock,
   syncRun,
   vForecastSalesInvoice,
   xeroConnection,
@@ -49,7 +48,8 @@ import {
 } from "@/lib/invoice"
 import { getSettings } from "@/lib/settings-store"
 import { londonMidnight } from "@/lib/solidtime/records"
-import { retagRun, type RetagResult } from "@/lib/solidtime/tags"
+import { withInvoiceLease } from "@/lib/invoice-lease"
+import { retagRunLocked, type RetagResult } from "@/lib/solidtime/tags"
 import {
   getItem,
   isRejection,
@@ -61,7 +61,6 @@ import {
 const D = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_HALF_UP })
 
 const WRITE_SCOPE = "accounting.invoices"
-const LEASE_MINUTES = 5
 const MS = 1
 
 export type ProblemKind =
@@ -519,7 +518,7 @@ async function settlePendingRuns() {
     )
     if (live) {
       await markCreated(run.id, live.id, live.number ?? run.number!)
-      await retagRun(run.id).catch(() => undefined)
+      await retagRunLocked(run.id).catch(() => undefined)
     } else
       await markFailed(
         run.id,
@@ -626,7 +625,7 @@ async function createLocked(
     )
   }
 
-  const tagging = await retagRun(runId).catch((): RetagResult => ({
+  const tagging = await retagRunLocked(runId).catch((): RetagResult => ({
     tagged: 0,
     failed: preview.entries.length,
     runTagged: false,
@@ -652,30 +651,10 @@ export async function createInvoice(
   fingerprint: string,
   actor: Actor
 ): Promise<CreateResult> {
-  const token = randomUUID()
-  const [held] = await db
-    .insert(syncLock)
-    .values({
-      id: "invoice",
-      token,
-      lockedUntil: sql`now() + ${LEASE_MINUTES} * interval '1 minute'`,
-    })
-    .onConflictDoUpdate({
-      target: syncLock.id,
-      set: {
-        token,
-        lockedUntil: sql`now() + ${LEASE_MINUTES} * interval '1 minute'`,
-      },
-      setWhere: sql`${syncLock.lockedUntil} < now()`,
-    })
-    .returning({ id: syncLock.id })
-  if (!held) return refuse("busy", "Another invoice is being created.")
-  try {
-    return await createLocked(projectId, until, fingerprint, actor)
-  } finally {
-    await db
-      .update(syncLock)
-      .set({ lockedUntil: sql`now()` })
-      .where(eq(syncLock.token, token))
-  }
+  const leased = await withInvoiceLease(() =>
+    createLocked(projectId, until, fingerprint, actor)
+  )
+  return leased.held
+    ? leased.value
+    : refuse("busy", "Another invoice is being created.")
 }
