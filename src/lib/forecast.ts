@@ -952,8 +952,17 @@ function ledgerFigures(
 }
 
 /**
- * Days per person from finished entries no invoice billed that started after
- * the cutoff, or that a run of the project left out while their timer ran.
+ * Runs whose invoice the sync has brought in. A draft reaches Xero's cache only
+ * at the next sync, so until then its time stays in the next forecast invoice.
+ */
+function syncedRuns(input: ForecastInput): LedgerRunInput[] {
+  const synced = new Set(input.invoices.map((i) => i.invoiceId))
+  return input.ledger.filter((r) => synced.has(r.invoiceId))
+}
+
+/**
+ * Days per person from finished entries no synced invoice billed that started
+ * after the cutoff, or that a run of the project left out while their timer ran.
  */
 function unbilledDays(
   input: ForecastInput,
@@ -962,11 +971,12 @@ function unbilledDays(
   to: string
 ): Map<string, Dec> {
   const personKey = personKeyOf(input)
+  const runs = syncedRuns(input)
   const billed = new Set(
-    input.ledger.flatMap((r) => r.entries.map((e) => e.timeEntryId))
+    runs.flatMap((r) => r.entries.map((e) => e.timeEntryId))
   )
   const deferred = new Set(
-    input.ledger
+    runs
       .filter((r) => r.projectId === project.id)
       .flatMap((r) => r.deferredEntryIds)
   )
@@ -1107,7 +1117,7 @@ function buildInvoices(
     const latestReal = real.at(-1)?.invoiceDate ?? null
     // The next invoice picks up where the ledger stopped, unless a raised invoice
     // came after the last run and has none of its own.
-    const runs = input.ledger.filter((r) => r.projectId === project.id)
+    const runs = syncedRuns(input).filter((r) => r.projectId === project.id)
     const lastRaised = real.at(-1)
     const cutoff =
       runs.length > 0 && (!lastRaised || runByInvoice.has(lastRaised.invoiceId))

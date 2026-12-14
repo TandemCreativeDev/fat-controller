@@ -678,6 +678,7 @@ describe("the forecast's next invoice", () => {
       cutoffAt: "2026-03-10T12:00:00Z",
       number: "99-901-I01",
       entryIds: [billed],
+      xeroInvoiceId: await addXeroInvoice("99-901-I01", "2026-03-10"),
     })
     await db
       .update(project)
@@ -692,7 +693,9 @@ describe("the forecast's next invoice", () => {
     const input = await loadForecastInput(await getSettings(), today)
     const result = runForecast(input!)
     if (result.blocked) throw new Error("blocked")
-    const next = result.invoices.find((i) => i.projectId === projectId)
+    const next = result.invoices.find(
+      (i) => i.projectId === projectId && i.status === "forecast"
+    )
 
     expect(preview.totalDays).toBe("1.5000")
     expect(next).toMatchObject({
@@ -700,6 +703,45 @@ describe("the forecast's next invoice", () => {
       trackedDays: preview.totalDays,
     })
   })
+
+  it("keeps a run's time in the next invoice until the sync brings its draft", async () => {
+    const today = londonDate(new Date())
+    const synced = await addEntry({ start: "2026-03-05T09:00:00Z" })
+    const drafted = await addEntry({
+      start: "2026-03-15T09:00:00Z",
+      seconds: 7.5 * HOUR,
+    })
+    await addEntry({ start: "2026-03-16T09:00:00Z", seconds: 3.75 * HOUR })
+    await addRun({
+      cutoffAt: "2026-03-10T12:00:00Z",
+      number: "99-901-I01",
+      entryIds: [synced],
+      xeroInvoiceId: await addXeroInvoice("99-901-I01", "2026-03-10"),
+    })
+    await addRun({
+      cutoffAt: "2026-03-15T18:00:00Z",
+      number: "99-901-I02",
+      entryIds: [drafted],
+    })
+    await db
+      .update(project)
+      .set({ invoiceAnchorDate: null, extraInvoiceDates: [today] })
+      .where(eq(project.id, projectId))
+    await db.insert(settings).values({
+      key: "bank_account_roles",
+      value: { [id(8, 1)]: "operating" },
+    })
+
+    const input = await loadForecastInput(await getSettings(), today)
+    const result = runForecast(input!)
+    if (result.blocked) throw new Error("blocked")
+    const next = result.invoices.find(
+      (i) => i.projectId === projectId && i.status === "forecast"
+    )
+
+    expect(next).toMatchObject({ status: "forecast", trackedDays: "1.5000" })
+  })
+
   it("bills a timer an earlier run left running, as the preview does", async () => {
     const today = londonDate(new Date())
     const billed = await addEntry({ start: "2026-03-05T09:00:00Z" })
@@ -711,6 +753,7 @@ describe("the forecast's next invoice", () => {
       cutoffAt: "2026-03-10T12:00:00Z",
       number: "99-901-I01",
       entryIds: [billed],
+      xeroInvoiceId: await addXeroInvoice("99-901-I01", "2026-03-10"),
     })
     await db.insert(invoiceRunDeferredEntry).values({
       runId,
@@ -732,7 +775,9 @@ describe("the forecast's next invoice", () => {
     const input = await loadForecastInput(await getSettings(), today)
     const result = runForecast(input!)
     if (result.blocked) throw new Error("blocked")
-    const next = result.invoices.find((i) => i.projectId === projectId)
+    const next = result.invoices.find(
+      (i) => i.projectId === projectId && i.status === "forecast"
+    )
 
     expect(preview.carriedOver).toBe(1)
     expect(preview.totalDays).toBe("1.5000")
