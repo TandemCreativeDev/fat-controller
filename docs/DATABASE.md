@@ -36,7 +36,7 @@ The schema falls into these areas, one file each under `src/db/schema`:
 
 ### 3a. Invoicing
 
-The app bills a project's tracked Solidtime time as a draft Xero invoice. Each attempt is an `invoice_run`; each time entry it billed is an `invoice_run_entry`. The ledger is what stops the same time being billed twice. Time logged late, finished and unbilled but started inside an earlier run's window, goes on the next invoice, back to the project's earliest live `window_from`.
+The app bills a project's tracked Solidtime time as a draft Xero invoice. Each attempt is an `invoice_run`; each time entry it billed is an `invoice_run_entry`. The ledger is what stops the same time being billed twice. Time logged late, finished and unbilled but started before the last run's `cutoff_at`, goes on the next invoice, back to the forecast start but never at or before an invoice outside the ledger.
 
 **`invoice_run`**: one attempt to bill a project's time over a window. Its `id` is sent to Xero as the `Idempotency-Key` of the invoice create, never on the invoice itself.
 
