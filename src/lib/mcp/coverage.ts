@@ -36,9 +36,9 @@ export const TOOLS = [
   "sync_status",
   "get_analysis_pack",
   "get_forecast_pack",
+  "get_invoicing",
   "enter_bill",
   "add_bill",
-  "get_invoicing",
 ] as const
 export type ToolName = (typeof TOOLS)[number]
 
