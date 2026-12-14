@@ -8,6 +8,7 @@ import {
   invoiceRun,
   invoiceRunDeferredEntry,
   invoiceRunEntry,
+  invoiceRunReleasedEntry,
   project,
   user,
   xeroItem,
@@ -46,7 +47,7 @@ const entry = (
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate invoice_run, invoice_run_entry, invoice_run_deferred_entry, project, xero_item, "user" restart identity cascade`
+    sql`truncate invoice_run, invoice_run_entry, invoice_run_deferred_entry, invoice_run_released_entry, project, xero_item, "user" restart identity cascade`
   )
   const [p] = await db
     .insert(project)
@@ -80,7 +81,9 @@ describe("invoice ledger constraints", () => {
     await db.insert(invoiceRun).values(run({ xeroInvoiceNumber: "INV-1" }))
     await expect(
       db.insert(invoiceRun).values(run({ xeroInvoiceNumber: "INV-1" }))
-    ).rejects.toMatchObject(violates("invoice_run_xero_invoice_number_key"))
+    ).rejects.toMatchObject(
+      violates("invoice_run_xero_invoice_number_upper_key")
+    )
   })
 
   it("requires the window to start before it ends", async () => {
@@ -99,13 +102,69 @@ describe("invoice ledger constraints", () => {
         db.insert(invoiceRun).values(run({ status }))
       ).rejects.toMatchObject(violates("invoice_run_created_has_invoice"))
     await expect(
-      db
-        .insert(invoiceRun)
-        .values(run({ status: "created", xeroInvoiceId: randomUUID() }))
+      db.insert(invoiceRun).values(
+        run({
+          status: "created",
+          xeroInvoiceId: randomUUID(),
+          xeroInvoiceNumber: "INV-0",
+        })
+      )
     ).resolves.toBeDefined()
     await expect(
       db.insert(invoiceRun).values(run({ status: "failed" }))
     ).resolves.toBeDefined()
+  })
+
+  it("keeps a Xero invoice id on one run, allowing several nulls", async () => {
+    const xeroInvoiceId = randomUUID()
+    await db.insert(invoiceRun).values([run(), run()])
+    await db.insert(invoiceRun).values(run({ xeroInvoiceId }))
+    await expect(
+      db.insert(invoiceRun).values(run({ xeroInvoiceId }))
+    ).rejects.toMatchObject(violates("invoice_run_xero_invoice_id_key"))
+  })
+
+  it("keeps invoice numbers unique ignoring case", async () => {
+    await db.insert(invoiceRun).values(run({ xeroInvoiceNumber: "INV-1" }))
+    await expect(
+      db.insert(invoiceRun).values(run({ xeroInvoiceNumber: "inv-1" }))
+    ).rejects.toMatchObject(
+      violates("invoice_run_xero_invoice_number_upper_key")
+    )
+    await expect(
+      db.insert(invoiceRun).values(run({ xeroInvoiceNumber: "INV-2" }))
+    ).resolves.toBeDefined()
+  })
+
+  it("requires an invoice number once a run is created or tagged", async () => {
+    for (const status of ["created", "tagged"] as const)
+      await expect(
+        db
+          .insert(invoiceRun)
+          .values(run({ status, xeroInvoiceId: randomUUID() }))
+      ).rejects.toMatchObject(violates("invoice_run_created_has_number"))
+    await expect(
+      db.insert(invoiceRun).values(
+        run({
+          status: "tagged",
+          xeroInvoiceId: randomUUID(),
+          xeroInvoiceNumber: "INV-3",
+        })
+      )
+    ).resolves.toBeDefined()
+    await expect(
+      db.insert(invoiceRun).values(run({ status: "failed" }))
+    ).resolves.toBeDefined()
+  })
+
+  it("stamps when a released entry was released", async () => {
+    const r = run()
+    await db.insert(invoiceRun).values(r)
+    const [row] = await db
+      .insert(invoiceRunReleasedEntry)
+      .values({ runId: r.id, timeEntryId: randomUUID(), untag: false })
+      .returning({ releasedAt: invoiceRunReleasedEntry.releasedAt })
+    expect(Math.abs(row.releasedAt.getTime() - Date.now())).toBeLessThan(60_000)
   })
 
   it("defers a running entry once per run", async () => {
