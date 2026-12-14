@@ -12,7 +12,7 @@ import {
 } from "vitest"
 
 import { db, pool } from "@/db"
-import { invoiceRun, project, solidtimeTimeEntry } from "@/db/schema"
+import { invoiceRun, project, solidtimeTimeEntry, syncLock } from "@/db/schema"
 import { env } from "@/env"
 import { addDays, londonDate } from "@/lib/forecast"
 import { resetThrottle } from "@/lib/xero/client"
@@ -224,6 +224,31 @@ describe("GET /api/cron/invoices: who is invoiced", () => {
       invoiceNumber: "99-203-I01",
     })
   })
+  it("skips a project while another invoice is being created, and answers 200", async () => {
+    await clock(new Date().toISOString())
+    const today = londonDate(NOW())
+    await addProject({
+      code: "99-205",
+      name: "Busy",
+      anchor: today,
+      entryStart: yesterdayAt(9, today),
+    })
+    await db.insert(syncLock).values({
+      id: "invoice",
+      token: randomUUID(),
+      lockedUntil: new Date(Date.now() + 60 * 60_000),
+    })
+
+    const { status, body } = await run()
+
+    expect(status).toBe(200)
+    expect(outcome(body, "99-205")).toMatchObject({
+      outcome: "skipped",
+      reason: "Another invoice was being created.",
+    })
+    expect(xeroPosts()).toEqual([])
+  })
+
   it("still invoices a project with a timer running, and says whose", async () => {
     await clock(new Date().toISOString())
     const today = londonDate(NOW())

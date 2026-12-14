@@ -45,6 +45,11 @@ async function invoiceProject(
           ? { warnings: preview.warnings.map((w) => w.message) }
           : {}),
       }
+    if (result.reason === "busy")
+      return {
+        outcome: "skipped",
+        reason: "Another invoice was being created.",
+      }
     if (result.reason !== "changed" || attempt === 1)
       return { outcome: "failed", reason: result.message }
   }
