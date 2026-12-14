@@ -370,7 +370,7 @@ export default async function InvoicesPage() {
         <RunsTable runs={data.runs} />
       </section>
 
-      <section className="flex flex-col gap-3">
+      <section id="past-invoices" className="flex flex-col gap-3">
         <h2 className="font-heading text-xl font-semibold">Past invoices</h2>
         <p className="max-w-2xl text-sm text-muted-foreground">
           Every invoice in Xero under a project code, and the tracked time it

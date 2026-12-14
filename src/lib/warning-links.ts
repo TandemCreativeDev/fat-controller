@@ -41,7 +41,10 @@ export const WARNING_LINKS: Record<
   // Create it on the Invoices page, which says why the cron did not.
   invoice_missed: { href: "/invoices", label: "Create it on Invoices" },
   // Past invoices on the Invoices page match it to the time it billed.
-  invoice_no_ledger: { href: "/invoices", label: "Match it to its time" },
+  invoice_no_ledger: {
+    href: "/invoices#past-invoices",
+    label: "See why in Past invoices",
+  },
   // The time was deleted in Solidtime, so there's nothing to set here.
   ledger_entry_missing: null,
   // The account's group is set in Settings → Accounts.

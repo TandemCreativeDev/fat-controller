@@ -62,10 +62,13 @@ export default async function SetAsidesPage() {
           Invoices marked &ldquo;Worked out by dates&rdquo; have no record of
           the time entries they billed, so their days and contractor cost come
           from the dates between invoices. See{" "}
-          <Link href="/invoices" className="underline underline-offset-4">
+          <Link
+            href="/invoices#past-invoices"
+            className="underline underline-offset-4"
+          >
             Past invoices
           </Link>{" "}
-          to match them.
+          for why, and to settle any that were flagged.
         </p>
       )}
       {data.years.length === 0 && (
