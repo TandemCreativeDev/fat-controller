@@ -556,6 +556,11 @@ describe("previewInvoice: blocking problems", () => {
           .update(syncRun)
           .set({ finishedAt: new Date(Date.now() - 3 * 86_400_000) }),
     ],
+    [
+      "a tag template it cannot render",
+      "invalid_tag_template",
+      () => setProject({ invoiceTagTemplate: "{number} {client}" }),
+    ],
   ] as const)("blocks on %s", async (_name, kind, break_) => {
     await break_()
 
