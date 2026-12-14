@@ -215,9 +215,13 @@ async function addRun(o: {
   return runId
 }
 
-async function addXeroInvoice(number: string, date: string) {
+async function addXeroInvoice(
+  number: string,
+  date: string,
+  invoiceId: string = randomUUID()
+) {
   await db.insert(xeroInvoice).values({
-    invoiceId: randomUUID(),
+    invoiceId,
     type: "ACCREC",
     invoiceNumber: number,
     date,
@@ -359,6 +363,26 @@ describe("previewInvoice: the window", () => {
 
     expect(preview.entries.map((e) => e.id)).toEqual([later])
     expect(stubFetch).not.toHaveBeenCalled()
+  })
+
+  it("cuts off at a run's exact cutoff once its own draft has synced from Xero", async () => {
+    const sameDay = await addEntry({ start: "2026-03-10T15:00:00Z" })
+    const runId = await addRun({
+      cutoffAt: "2026-03-10T12:00:00Z",
+      number: "99-901-I01",
+    })
+    const [run] = await db
+      .select({ xeroId: invoiceRun.xeroInvoiceId })
+      .from(invoiceRun)
+      .where(eq(invoiceRun.id, runId))
+    await addXeroInvoice("99-901-I01", "2026-03-10", run.xeroId!)
+    await addRun({ cutoffAt: "2026-03-05T12:00:00Z", number: "99-901-I02" })
+    await addXeroInvoice("99-901-I02", "2026-03-10")
+
+    const preview = await fresh()
+
+    expect(preview.window.from).toBe("2026-03-10T12:00:00.000Z")
+    expect(preview.entries.map((e) => e.id)).toEqual([sameDay])
   })
 
   it("ignores a run that is not created or tagged, and begins at the forecast start with neither", async () => {
