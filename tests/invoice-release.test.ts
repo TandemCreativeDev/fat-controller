@@ -19,6 +19,7 @@ import {
   syncRun,
   xeroConnection,
   xeroInvoice,
+  xeroInvoiceLine,
   xeroItem,
 } from "@/db/schema"
 import { env } from "@/env"
@@ -179,7 +180,7 @@ const released = (runId: string) =>
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate invoice_run, invoice_run_entry, invoice_run_deferred_entry, invoice_run_released_entry, project, project_solidtime, solidtime_time_entry, solidtime_member, solidtime_project, xero_connection, xero_item, xero_invoice, sync_cursor, sync_run, sync_lock, settings, "user" restart identity cascade`
+    sql`truncate invoice_run, invoice_run_entry, invoice_run_deferred_entry, invoice_run_released_entry, project, project_solidtime, solidtime_time_entry, solidtime_member, solidtime_project, xero_connection, xero_item, xero_invoice, sync_cursor, sync_run, sync_lock, settings, xero_invoice_line, "user" restart identity cascade`
   )
   entryCount = 0
   patchFailures = 0
@@ -561,6 +562,79 @@ describe("releaseDeletedInvoices: the lease", () => {
     expect(patched).toEqual([])
     expect((await released(runId))[0].untag).toBe(true)
     expect(entryTags.get(a)).toEqual([TAG.id, "keep"])
+  })
+})
+
+describe("a freed entry and an invoice raised outside the app", () => {
+  /** A hand-made invoice reusing the released number: the reconcile flags it. */
+  async function raiseByHand(sentAt: string) {
+    const invoiceId = randomUUID()
+    await db.insert(xeroInvoice).values({
+      invoiceId,
+      type: "ACCREC",
+      invoiceNumber: "99-901-I01",
+      date: sentAt.slice(0, 10),
+      status: "AUTHORISED",
+      subTotal: "400.00",
+      sentAt: new Date(sentAt),
+      raw: {},
+    })
+    await db.insert(xeroInvoiceLine).values({
+      lineItemId: randomUUID(),
+      invoiceId,
+      description: "Development",
+      itemCode: "DAY",
+      quantity: "1",
+    })
+  }
+
+  it("is not offered again when it started by the flagged invoice's sent time", async () => {
+    const a = await addEntry({ start: "2026-03-02T09:00:00Z" })
+    const { invoiceId } = await addRun({
+      number: "99-901-I01",
+      cutoffAt: "2026-03-10T12:00:00Z",
+      entryIds: [a],
+    })
+    await setXeroStatus(invoiceId, "DELETED")
+    await releaseDeletedInvoices()
+    await raiseByHand("2026-03-11T17:00:00Z")
+
+    const preview = await previewInvoice(projectId, UNTIL)
+
+    expect(preview.entries).toEqual([])
+    expect(preview.warnings.map((w) => w.kind)).toContain("flagged_invoices")
+    expect(preview.warnings.map((w) => w.kind)).not.toContain("logged_late")
+  })
+
+  it("is still offered when it started after the flagged invoice's sent time", async () => {
+    const a = await addEntry({ start: "2026-03-02T09:00:00Z" })
+    const b = await addEntry({ start: "2026-03-12T09:00:00Z" })
+    const c = await addEntry({ start: "2026-03-18T09:00:00Z" })
+    const first = await addRun({
+      number: "99-901-I01",
+      cutoffAt: "2026-03-10T12:00:00Z",
+      entryIds: [a],
+    })
+    const second = await addRun({
+      number: "99-901-I02",
+      cutoffAt: "2026-03-15T12:00:00Z",
+      entryIds: [b],
+    })
+    await addRun({
+      number: "99-901-I03",
+      cutoffAt: "2026-03-20T12:00:00Z",
+      entryIds: [c],
+      xeroStatus: "AUTHORISED",
+    })
+    await setXeroStatus(first.invoiceId, "DELETED")
+    await setXeroStatus(second.invoiceId, "VOIDED")
+    await releaseDeletedInvoices()
+    await raiseByHand("2026-03-11T17:00:00Z")
+
+    const preview = await previewInvoice(projectId, UNTIL)
+
+    expect(preview.entries.map((e) => e.id)).toEqual([b])
+    expect(preview.window.from).toBe("2026-03-20T12:00:00.000Z")
   })
 })
 
