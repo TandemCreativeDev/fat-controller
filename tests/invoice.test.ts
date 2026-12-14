@@ -486,6 +486,22 @@ describe("previewInvoice: the window", () => {
     expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
   })
 
+  it("flags a matching outside invoice reusing a deleted draft's number, and offers none of its time", async () => {
+    await addEntry({ start: "2026-03-12T09:00:00Z", seconds: 7.5 * HOUR })
+    const after = await addEntry({ start: "2026-03-16T09:00:00Z" })
+    await addRun({ cutoffAt: "2026-03-10T12:00:00Z", number: "99-901-I01" })
+    await addXeroInvoice("99-901-I01", "2026-03-14", randomUUID(), "1")
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([after])
+    expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
+    expect(preview.warnings).toEqual([
+      expect.objectContaining({ kind: "logged_late", count: 1 }),
+      expect.objectContaining({ kind: "flagged_invoices", count: 1 }),
+    ])
+  })
+
   it("leaves out the time of a matched invoice the reconcile has yet to record", async () => {
     await addEntry({ start: "2026-03-12T09:00:00Z", seconds: 7.5 * HOUR })
     const after = await addEntry({ start: "2026-03-16T09:00:00Z" })

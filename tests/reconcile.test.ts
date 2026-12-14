@@ -22,8 +22,12 @@ vi.hoisted(() => {
   process.env.SOLIDTIME_ORGANIZATION_ID = "org-1"
 })
 
-const { applyReconcile, reconcileReport, saveReconcileDecision } =
-  await import("@/lib/reconcile-store")
+const {
+  applyReconcile,
+  applyReconcileLocked,
+  reconcileReport,
+  saveReconcileDecision,
+} = await import("@/lib/reconcile-store")
 
 const id = (kind: number, n: number) =>
   `ffffffff-${String(kind).padStart(4, "0")}-4000-8000-${String(n).padStart(12, "0")}`
@@ -384,6 +388,58 @@ describe("applyReconcile", () => {
       (await db.select().from(invoiceRun).where(eq(invoiceRun.id, scheduled)))
         .length
     ).toBe(1)
+  })
+
+  it("flags an invoice reusing the number of a run for another invoice, and records nothing for it", async () => {
+    for (let d = 2; d <= 4; d++) await addDay(d)
+    const reused = await addInvoice({
+      number: "99-901-I01",
+      sentOn: 4,
+      days: "3",
+    })
+    await db.insert(invoiceRun).values({
+      projectId,
+      windowFrom: new Date("2026-02-01T00:00:00Z"),
+      windowTo: new Date("2026-03-01T12:00:00Z"),
+      cutoffAt: new Date("2026-03-01T12:00:00Z"),
+      status: "created",
+      source: "manual",
+      xeroInvoiceId: randomUUID(),
+      xeroInvoiceNumber: "99-901-I01",
+      totalGbp: "10.00",
+    })
+
+    expect(await applyReconcile()).toMatchObject({ recorded: 0 })
+
+    expect(await reconciledRuns()).toHaveLength(0)
+    const row = (await reconcileReport(projectId))[0].rows.find(
+      (r) => r.invoiceId === reused
+    )
+    expect(row).toMatchObject({
+      outcome: "flagged",
+      reason: "number already in the ledger for another invoice",
+      entryIds: [],
+      recorded: false,
+    })
+  })
+
+  it("records nothing for an invoice whose number a pending run holds", async () => {
+    for (let d = 2; d <= 4; d++) await addDay(d)
+    await addInvoice({ number: "99-901-I01", sentOn: 4, days: "3" })
+    await db.insert(invoiceRun).values({
+      projectId,
+      windowFrom: new Date("2026-03-04T17:00:00Z"),
+      windowTo: new Date("2026-03-05T12:00:00Z"),
+      cutoffAt: new Date("2026-03-05T12:00:00Z"),
+      status: "pending",
+      source: "manual",
+      xeroInvoiceNumber: "99-901-I01",
+      totalGbp: "10.00",
+    })
+
+    expect(await applyReconcileLocked()).toMatchObject({ recorded: 0 })
+
+    expect(await reconciledRuns()).toHaveLength(0)
   })
 
   it("ignores a draft until it is authorised", async () => {
