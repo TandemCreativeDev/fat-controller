@@ -3,9 +3,12 @@
 import { and, desc, eq, isNotNull } from "drizzle-orm"
 import { revalidatePath } from "next/cache"
 
+import type { FormState } from "@/components/action-form"
 import { db } from "@/db"
 import { syncCursor, syncRun, xeroConnection } from "@/db/schema"
+import { rebuildReconciled } from "@/lib/reconcile-store"
 import { requireDirector } from "@/lib/session"
+import { solidtimeConfigured, syncSolidtime } from "@/lib/solidtime/sync"
 import { runSync } from "@/lib/xero/sync"
 
 export type SyncActionResult = {
@@ -67,4 +70,37 @@ export async function disconnectXero() {
   await requireDirector()
   await db.delete(xeroConnection).where(eq(xeroConnection.id, "xero"))
   revalidatePath("/", "layout")
+}
+
+/**
+ * Fetch every Solidtime entry again, then rebuild the runs recorded for past
+ * invoices. For tags or time changed in Solidtime outside the rolling window
+ * the daily sync fetches.
+ */
+export async function rebuildPastInvoices(): Promise<FormState> {
+  await requireDirector()
+  if (!solidtimeConfigured())
+    return { ok: false, message: "Solidtime is not connected." }
+  let result
+  try {
+    await syncSolidtime({ full: true })
+    result = await rebuildReconciled()
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : "Could not rebuild.",
+    }
+  }
+  revalidatePath("/invoices")
+  revalidatePath("/settings")
+  if (result.status === "busy")
+    return {
+      ok: false,
+      message:
+        "Time is synced, but an invoice is being created. Try again in a moment.",
+    }
+  return {
+    ok: true,
+    message: `Fetched all Solidtime time and rebuilt the past invoices: ${result.recorded} recorded.`,
+  }
 }
