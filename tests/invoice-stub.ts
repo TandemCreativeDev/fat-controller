@@ -29,6 +29,7 @@ export type Call = { method: string; url: URL; body: unknown }
 let calls: Call[] = []
 let rejectPrefixes: string[] = []
 let entryTags = new Map<string, string[]>()
+let entryStarts = new Map<string, Date>()
 
 export const xeroPosts = () =>
   calls.filter(
@@ -86,9 +87,13 @@ export function respond(input: string | URL, init?: RequestInit) {
       for (const id of body.ids) entryTags.set(id, body.changes.tags)
       return Response.json({ success: body.ids, error: [] })
     }
+    const from = new Date(url.searchParams.get("start")!)
+    const listed = [...entryTags].filter(
+      ([id]) => entryStarts.get(id)! >= from
+    )
     return Response.json({
-      data: [...entryTags].map(([id, tags]) => ({ id, tags })),
-      meta: { total: entryTags.size },
+      data: listed.map(([id, tags]) => ({ id, tags })),
+      meta: { total: listed.length },
     })
   }
   return new Response("unexpected", { status: 500 })
@@ -98,6 +103,7 @@ export async function resetStubs() {
   calls = []
   rejectPrefixes = []
   entryTags = new Map()
+  entryStarts = new Map()
 }
 
 const TABLES = [
@@ -200,5 +206,6 @@ export async function addProject(o: {
     raw: {},
   })
   entryTags.set(entryId, [])
+  entryStarts.set(entryId, o.entryStart)
   return { projectId: p.id, entryId }
 }

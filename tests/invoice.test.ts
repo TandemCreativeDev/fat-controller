@@ -62,6 +62,7 @@ let postBehaviour: "ok" | "reject" | "network" | "network-after-create" = "ok"
 let patchFailures = 0
 let solidtimeTags: { id: string; name: string }[] = []
 let entryTags = new Map<string, string[]>()
+let entryStarts = new Map<string, Date>()
 
 const posts = () =>
   calls.filter(
@@ -143,9 +144,13 @@ function respond(url: URL, init: RequestInit | undefined) {
       for (const entryId of body.ids) entryTags.set(entryId, body.changes.tags)
       return Response.json({ success: body.ids, error: [] })
     }
+    const from = new Date(url.searchParams.get("start")!)
+    const listed = [...entryTags].filter(
+      ([entryId]) => entryStarts.get(entryId)! >= from
+    )
     return Response.json({
-      data: [...entryTags].map(([entryId, tags]) => ({ id: entryId, tags })),
-      meta: { total: entryTags.size },
+      data: listed.map(([entryId, tags]) => ({ id: entryId, tags })),
+      meta: { total: listed.length },
     })
   }
   return new Response("unexpected", { status: 500 })
@@ -180,6 +185,7 @@ async function addEntry(o: EntryOptions) {
     raw: {},
   })
   entryTags.set(entryId, [])
+  entryStarts.set(entryId, start)
   return entryId
 }
 
@@ -264,6 +270,7 @@ beforeEach(async () => {
   patchFailures = 0
   solidtimeTags = []
   entryTags = new Map()
+  entryStarts = new Map()
   stubFetch.mockClear()
   resetThrottle()
   vi.stubGlobal("fetch", stubFetch)
@@ -1152,6 +1159,15 @@ describe("a running timer", () => {
     const after = await previewInvoice(projectId, LATEST)
     expect(after.entries).toEqual([])
     expect(after.warnings).toEqual([])
+  })
+
+  it("tags it on the next invoice, though it started before that window", async () => {
+    await createNow()
+    await stop()
+
+    expect(await createAt(LATER)).toMatchObject({ ok: true, status: "tagged" })
+    expect(await billings()).toMatchObject([{ tagStatus: "tagged" }])
+    expect(entryTags.get(running)).toHaveLength(1)
   })
 
   it("warns and leaves it out again while it is still running", async () => {
