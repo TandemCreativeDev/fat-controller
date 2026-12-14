@@ -604,7 +604,10 @@ export const NESTED: readonly NestedShape[] = [
     preview: true,
     until: true,
     roundingBalanceDays: true,
-    balanceAfterDays: true,
+    balanceAfterDays: {
+      deeper:
+        "Days keyed by each rounding direction in projects.preview.roundings.",
+    },
     suggested: true,
   }),
   shape<InvoicePreview & InvoicingProject["preview"]>(
@@ -638,6 +641,15 @@ export const NESTED: readonly NestedShape[] = [
       warnings: true,
       problems: true,
       fingerprint: true,
+    }
+  ),
+  shape<InvoicingProject["preview"]["roundings"]>(
+    "get_invoicing",
+    "projects.preview.roundings",
+    {
+      direction: true,
+      totalDays: true,
+      totalGbp: true,
     }
   ),
   shape<InvoicingProject["preview"]["window"]>(
