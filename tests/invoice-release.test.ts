@@ -49,6 +49,7 @@ let otherProjectId: string
 let patchFailures = 0
 let patched: { ids: string[]; tags: string[] }[] = []
 let entryTags = new Map<string, string[]>()
+let entryStarts = new Map<string, Date>()
 let solidtimeTags = [TAG]
 
 const stubFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -67,9 +68,16 @@ const stubFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
       for (const entryId of body.ids) entryTags.set(entryId, body.changes.tags)
       return Response.json({ success: body.ids, error: [] })
     }
+    // Solidtime lists by an entry's start.
+    const from = new Date(url.searchParams.get("start")!)
+    const to = new Date(url.searchParams.get("end")!)
+    const listed = [...entryTags].filter(([entryId]) => {
+      const start = entryStarts.get(entryId)
+      return !start || (start >= from && start <= to)
+    })
     return Response.json({
-      data: [...entryTags].map(([entryId, tags]) => ({ id: entryId, tags })),
-      meta: { total: entryTags.size },
+      data: listed.map(([entryId, tags]) => ({ id: entryId, tags })),
+      meta: { total: listed.length },
     })
   }
   return new Response("unexpected", { status: 500 })
@@ -95,6 +103,7 @@ async function addEntry(o: {
     raw: {},
   })
   entryTags.set(entryId, [])
+  entryStarts.set(entryId, start)
   return entryId
 }
 
@@ -109,6 +118,8 @@ async function addRun(o: {
   forProject?: string
   /** Leave the entries for retagRun to tag. */
   untagged?: boolean
+  windowFrom?: string
+  tag?: { id: string; name: string }
 }) {
   const runId = randomUUID()
   const invoiceId = randomUUID()
@@ -123,7 +134,7 @@ async function addRun(o: {
   await db.insert(invoiceRun).values({
     id: runId,
     projectId: o.forProject ?? projectId,
-    windowFrom: new Date("2026-01-01T00:00:00Z"),
+    windowFrom: new Date(o.windowFrom ?? "2026-01-01T00:00:00Z"),
     windowTo: new Date(o.cutoffAt),
     cutoffAt: new Date(o.cutoffAt),
     status: o.status ?? "tagged",
@@ -131,6 +142,8 @@ async function addRun(o: {
     xeroInvoiceId: invoiceId,
     xeroInvoiceNumber: o.number,
     totalGbp: "100.00",
+    tagName: o.tag?.name,
+    tagId: o.tag?.id,
   })
   if (o.entryIds.length)
     await db.insert(invoiceRunEntry).values(
@@ -142,7 +155,10 @@ async function addRun(o: {
       }))
     )
   for (const entryId of o.entryIds)
-    entryTags.set(entryId, o.untagged ? ["keep"] : [TAG.id, "keep"])
+    entryTags.set(
+      entryId,
+      o.untagged ? ["keep"] : [(o.tag ?? TAG).id, "keep"]
+    )
   return { runId, invoiceId }
 }
 
@@ -169,6 +185,7 @@ beforeEach(async () => {
   patchFailures = 0
   patched = []
   entryTags = new Map()
+  entryStarts = new Map()
   solidtimeTags = [TAG]
   stubFetch.mockClear()
   resetThrottle()
@@ -417,6 +434,69 @@ describe("releaseDeletedInvoices: tags", () => {
     })
   })
 
+  it("takes the tag off an entry that started before the run's window", async () => {
+    const early = await addEntry({ start: "2026-02-20T09:00:00Z" })
+    const { runId, invoiceId } = await addRun({
+      number: "99-901-I01",
+      cutoffAt: "2026-03-10T12:00:00Z",
+      windowFrom: "2026-03-01T00:00:00Z",
+      entryIds: [early],
+    })
+    await setXeroStatus(invoiceId, "DELETED")
+
+    expect(await releaseDeletedInvoices()).toMatchObject({
+      released: 1,
+      untagFailed: 0,
+    })
+
+    expect(patched).toEqual([{ ids: [early], tags: ["keep"] }])
+    expect(entryTags.get(early)).toEqual(["keep"])
+    expect((await released(runId))[0]).toMatchObject({
+      untag: false,
+      untagError: null,
+    })
+  })
+
+  it("leaves a shared tag on an entry a live run billed again under it", async () => {
+    const shared = { id: "tag-static", name: "invoiced" }
+    solidtimeTags = [shared]
+    await db
+      .update(project)
+      .set({ invoiceTagTemplate: "invoiced" })
+      .where(eq(project.id, projectId))
+    const a = await addEntry({ start: "2026-03-02T09:00:00Z" })
+    const first = await addRun({
+      number: "99-901-I01",
+      cutoffAt: "2026-03-10T12:00:00Z",
+      entryIds: [a],
+      tag: shared,
+    })
+    await setXeroStatus(first.invoiceId, "DELETED")
+    patchFailures = 1
+    await releaseDeletedInvoices()
+    expect((await released(first.runId))[0].untag).toBe(true)
+    await addRun({
+      number: "99-901-I02",
+      cutoffAt: "2026-03-20T12:00:00Z",
+      entryIds: [a],
+      xeroStatus: "AUTHORISED",
+      tag: shared,
+    })
+
+    expect(await untagReleasedRun(first.runId)).toEqual({
+      removed: 1,
+      failed: 0,
+      tagGone: false,
+    })
+
+    expect(patched).toEqual([])
+    expect(entryTags.get(a)).toEqual([shared.id, "keep"])
+    expect((await released(first.runId))[0]).toMatchObject({
+      untag: false,
+      untagError: null,
+    })
+  })
+
   it("refuses to untag a run that is not released", async () => {
     const { runId } = await addRun({
       number: "99-901-I01",
@@ -459,6 +539,7 @@ describe("releaseDeletedInvoices: the lease", () => {
     expect((await runOf(runId)).status).toBe("tagged")
     expect(await billedBy(runId)).toHaveLength(1)
   })
+
 })
 
 describe("a deferred running timer", () => {

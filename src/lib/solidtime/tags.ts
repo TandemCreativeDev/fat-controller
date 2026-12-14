@@ -198,8 +198,8 @@ type TaggableRun = Pick<
 
 /**
  * Where to start listing the entries: Solidtime filters by an entry's start, and
- * an entry a previous run deferred for its running timer started before this
- * run's window opened.
+ * an entry a previous run deferred for its running timer, or one an earlier
+ * release freed, started before this run's window opened.
  */
 async function listFrom(windowFrom: Date, pending: string[]): Promise<Date> {
   const [stored, deferred] = await Promise.all([
@@ -394,17 +394,32 @@ async function untagOutcomes(
         outcomes: pending.map((id) => ({ timeEntryId: id, error: null })),
         gone: true,
       }
+    const rebilled = new Set(
+      (
+        await db
+          .select({ id: invoiceRunEntry.timeEntryId })
+          .from(invoiceRunEntry)
+          .innerJoin(invoiceRun, eq(invoiceRun.id, invoiceRunEntry.runId))
+          .where(
+            and(
+              inArray(invoiceRunEntry.timeEntryId, pending),
+              inArray(invoiceRun.tagId, tagIds),
+              ne(invoiceRun.status, "released")
+            )
+          )
+      ).map((r) => r.id)
+    )
     const current = await currentTags(
       await untagProjectIds(run.projectId, pending),
-      run.windowFrom,
+      await listFrom(run.windowFrom, pending),
       run.windowTo
     )
     const outcomes: Outcome[] = []
     const groups = new Map<string, { ids: string[]; tags: string[] }>()
     for (const id of pending) {
       const tags = current.get(id)
-      // Gone from Solidtime, or already clear: there is nothing left to untag.
-      if (!tags || !tags.some((t) => tagIds.includes(t))) {
+      // Gone from Solidtime, already clear, or billed again under the same tag: nothing to untag.
+      if (!tags || !tags.some((t) => tagIds.includes(t)) || rebilled.has(id)) {
         outcomes.push({ timeEntryId: id, error: null })
         continue
       }
@@ -434,7 +449,8 @@ export type UntagResult = {
 }
 
 /**
- * Remove the tag a released run added from the entries that still carry it.
+ * Remove the tag a released run added from the entries that still carry it,
+ * except where a live run has billed the entry again under the same tag.
  * Failures are recorded against the entries, never thrown, and a retry takes
  * only those left.
  */
