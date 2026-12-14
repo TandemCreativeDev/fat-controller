@@ -36,7 +36,7 @@ The schema falls into these areas, one file each under `src/db/schema`:
 
 ### 3a. Invoicing
 
-The app bills a project's tracked Solidtime time as a draft Xero invoice. Each attempt is an `invoice_run`; each time entry it billed is an `invoice_run_entry`. The ledger is what stops the same time being billed twice. Time logged late, finished and unbilled but started before the last run's `cutoff_at`, goes on the next invoice, back to the forecast start but never at or before an invoice outside the ledger.
+The app bills a project's tracked Solidtime time as a draft Xero invoice. Each attempt is an `invoice_run`; each time entry it billed is an `invoice_run_entry`. The ledger is what stops the same time being billed twice. Time logged late, finished and unbilled but started before the last run's `cutoff_at`, goes on the next invoice, back to the forecast start but never at or before an invoice outside the ledger (see 4d).
 
 **`invoice_run`**: one attempt to bill a project's time over a window. Its `id` is sent to Xero as the `Idempotency-Key` of the invoice create, never on the invoice itself.
 
@@ -132,3 +132,5 @@ Xero returns every item on each request, so the sync deletes all `xero_item` row
 ### 4d. Past invoices enter the ledger as `reconciled` runs
 
 Invoices raised in Xero before the app, or outside it, are matched to the time entries they billed and recorded once as `invoice_run` rows with `source` `reconciled`, so the ledger stops that time being billed again. A director's `reconcile_decision` settles an invoice the matching could not. Because `xero_invoice_number` is unique, and the reconcile compares numbers case-insensitively, an invoice is never recorded when the ledger holds its number for another invoice, or when another invoice in Xero under the code has the same number. It stays flagged, and the preview starts after it.
+
+Time logged late is never billed from past invoices' time: not at or before the latest `cutoff_at` of a `reconciled` run that ends by the `window_from` of the app's first run, nor inside the window (`window_from`, `cutoff_at`] of a `reconciled` run that ends after it. Unbilled time there is time no past invoice matched: it may have been written off, billed as a lump sum or settled by a decision, so the app never bills it on its own. Late time in the app's own windows is still billed, even when a later past invoice was reconciled after them.
