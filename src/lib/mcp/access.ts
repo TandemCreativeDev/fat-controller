@@ -51,6 +51,7 @@ export const ALLOWED = [
   "running_cost_one_off",
   "solidtime_member",
   "solidtime_project",
+  "solidtime_tag",
   "solidtime_time_entry",
   "sync_cursor",
   "sync_run",
