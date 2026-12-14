@@ -195,6 +195,28 @@ async function loadProject(
   const appRuns = runs.filter(
     (r) => r.source !== "reconciled" && r.invoiceId !== null
   )
+  const appEntries = appRuns.length
+    ? await db
+        .select({
+          runId: invoiceRunEntry.runId,
+          entryId: invoiceRunEntry.timeEntryId,
+        })
+        .from(invoiceRunEntry)
+        .where(
+          inArray(
+            invoiceRunEntry.runId,
+            appRuns.map((r) => r.id)
+          )
+        )
+    : []
+  const linesOf = (invoiceId: string) =>
+    lines
+      .filter((l) => l.invoiceId === invoiceId)
+      .map((l) => ({
+        itemCode: l.itemCode,
+        description: l.description,
+        days: l.quantity,
+      }))
   const appInvoiceIds = new Set(appRuns.map((r) => r.invoiceId))
   const reconcileInvoices: ReconcileInvoice[] = [
     ...invoices
@@ -205,13 +227,7 @@ async function loadProject(
         status: i.status,
         date: i.date ?? "1970-01-01",
         sentAt: i.sentAt,
-        lines: lines
-          .filter((l) => l.invoiceId === i.id)
-          .map((l) => ({
-            itemCode: l.itemCode,
-            description: l.description,
-            days: l.quantity,
-          })),
+        lines: linesOf(i.id),
       })),
     ...appRuns.map((r) => ({
       id: r.invoiceId!,
@@ -220,7 +236,10 @@ async function loadProject(
       date: "1970-01-01",
       sentAt: null,
       recordedCutoff: r.cutoffAt,
-      lines: [],
+      recordedEntryIds: appEntries
+        .filter((e) => e.runId === r.id)
+        .map((e) => e.entryId),
+      lines: linesOf(r.invoiceId!),
     })),
   ]
   const isNumber = numberTag(

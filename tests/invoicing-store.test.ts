@@ -24,13 +24,23 @@ describe("reasonText", () => {
     expect(
       reasonText({
         reason: "days differ",
-        figure: { invoiced: "1.0000", tracked: "1.0000", difference: "0" },
+        figure: {
+          invoiced: "1.0000",
+          tracked: "1.0000",
+          exact: "1.0000",
+          difference: "0",
+        },
       })
     ).toBe("Invoiced 1 day but 1 was tracked.")
     expect(
       reasonText({
         reason: "days differ",
-        figure: { invoiced: "3.0000", tracked: "1.7500", difference: "1.25" },
+        figure: {
+          invoiced: "3.0000",
+          tracked: "1.7500",
+          exact: "1.8000",
+          difference: "1.25",
+        },
       })
     ).toBe("Invoiced 3 days but 1.75 were tracked.")
   })

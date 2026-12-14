@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   reconcile,
   reconcileDecided,
+  roundingBalance,
   type Decision,
   type ReconcileEntry,
   type ReconcileInput,
@@ -674,6 +675,7 @@ describe("reconcile with invoice-number tags", () => {
     expect(forNumber(results, "99-901-I01").figure).toEqual({
       invoiced: "5.0000",
       tracked: "1.0000",
+      exact: "1.0000",
       difference: "4.0000",
     })
     expect(forNumber(results, "99-901-I02").entryIds).toEqual([tagged.id])
@@ -752,5 +754,53 @@ describe("reconcile with invoice-number tags", () => {
       outcome: "matched",
       entryIds: [untagged.id, internal.id],
     })
+  })
+})
+
+describe("rounding balance", () => {
+  const entry = (id: string, d: number, hours: number): ReconcileEntry => ({
+    id,
+    start: day(d, 9),
+    seconds: hours * HOUR,
+    userId: "u1",
+    billable: true,
+  })
+
+  it("figures an app-made invoice from the entries its run billed", () => {
+    const [recorded] = reconcile(
+      input({
+        entries: [entry("a", 3, 8), entry("b", 4, 8)],
+        ledgerEntryIds: new Set(["a", "b"]),
+        invoices: [
+          {
+            ...sent("99-901-I01", 5, dayLine("DEV-DAY", "2.25")),
+            recordedCutoff: day(5, 17),
+            recordedEntryIds: ["a", "b"],
+          },
+        ],
+      })
+    )
+    expect(recorded.outcome).toBe("recorded")
+    expect(recorded.figure).toMatchObject({
+      invoiced: "2.2500",
+      exact: "2.2857",
+    })
+  })
+
+  it("adds what each invoice in the ledger left unbilled, and ignores flagged ones", () => {
+    const figure = (invoiced: string, exact: string) => ({
+      invoiced,
+      exact,
+      tracked: invoiced,
+      difference: "0",
+    })
+    expect(
+      roundingBalance([
+        { outcome: "matched", figure: figure("2.25", "2.40") },
+        { outcome: "recorded", figure: figure("3.00", "2.90") },
+        { outcome: "resolved", figure: null },
+        { outcome: "flagged", figure: figure("1.00", "5.00") },
+      ])
+    ).toBe("0.0500")
   })
 })

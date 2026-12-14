@@ -3,6 +3,7 @@ import { z } from "zod"
 
 import { addDays } from "@/lib/forecast"
 import {
+  exactDays,
   groupSeconds,
   isNumberUnder,
   priceLines,
@@ -52,6 +53,8 @@ export type ReconcileInvoice = {
    * entries are taken, and it closes its window at the run's cutoff.
    */
   recordedCutoff?: Date
+  /** The entries the app-created run billed, for its figure. */
+  recordedEntryIds?: string[]
   lines: ReconcileLine[]
 }
 
@@ -112,7 +115,10 @@ export const decisionSchema = z.discriminatedUnion("kind", [
 
 export type DaysFigure = {
   invoiced: string
+  /** The entries' days, rounded as an invoice would be. */
   tracked: string
+  /** The entries' days before rounding. */
+  exact: string
   difference: string
 }
 
@@ -281,9 +287,11 @@ function figureOf(
   if (lines.length === 0) return null
   const invoiced = lines.reduce((t, l) => t.plus(l.days ?? 0), new D(0))
   const tracked = new D(trackedDays(entries, project))
+  const seconds = entries.reduce((t, e) => t + (e.seconds ?? 0), 0)
   return {
     invoiced: invoiced.toFixed(4),
     tracked: tracked.toFixed(4),
+    exact: exactDays(seconds, project.hoursPerDay),
     difference: invoiced.minus(tracked).toFixed(4),
   }
 }
@@ -364,7 +372,18 @@ export function reconcile(
       decision: null,
     }
     if (inv.recordedCutoff) {
-      results.push({ ...base, outcome: "recorded", windowFrom: null })
+      const own = new Set(inv.recordedEntryIds)
+      results.push({
+        ...base,
+        outcome: "recorded",
+        windowFrom: null,
+        figure: figureOf(
+          inv,
+          input.entries.filter((e) => own.has(e.id)),
+          input.project,
+          m
+        ),
+      })
       previous = inv.recordedCutoff
       continue
     }
@@ -474,4 +493,23 @@ export function reconcileDecided(
   return results.sort(
     (a, b) => order.get(a.invoiceId)! - order.get(b.invoiceId)!
   )
+}
+
+/**
+ * Days tracked but not billed because of rounding, over every invoice whose
+ * time is in the ledger: each one's days before rounding less the days it
+ * billed. Negative when rounding billed more than was tracked.
+ */
+export function roundingBalance(
+  rows: Pick<ReconcileResult, "outcome" | "figure">[]
+): string {
+  return rows
+    .reduce(
+      (t, r) =>
+        r.figure && r.outcome !== "flagged" && r.outcome !== "skipped"
+          ? t.plus(r.figure.exact).minus(r.figure.invoiced)
+          : t,
+      new D(0)
+    )
+    .toFixed(4)
 }
