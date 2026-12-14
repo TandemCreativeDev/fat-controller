@@ -54,6 +54,12 @@ function Figure({ label, value }: { label: string; value: string }) {
   )
 }
 
+const ITEM_SOURCE = {
+  project: "set on project",
+  last_invoice: "last invoice",
+  rate: "matches rate",
+} as const
+
 function ProjectCard({ item }: { item: InvoicingProject }) {
   const p = item.preview
   const blocked = p.problems.length > 0
@@ -126,8 +132,16 @@ function ProjectCard({ item }: { item: InvoicingProject }) {
           </Table>
         )}
 
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
           <Figure label="Invoice number" value={p.invoiceNumber ?? "–"} />
+          <Figure
+            label="Xero item"
+            value={
+              p.itemCode && p.itemSource
+                ? `${p.itemCode} (${ITEM_SOURCE[p.itemSource]})`
+                : "–"
+            }
+          />
           <Figure label="Due" value={formatDay(p.dueDate)} />
           <Figure label="Days" value={formatDays(p.totalDays)} />
           <Figure label="Invoice total" value={formatPence(p.totalGbp)} />
