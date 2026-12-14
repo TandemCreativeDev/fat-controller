@@ -167,10 +167,10 @@ describe("syncSolidtime", () => {
     expect(await storedIds()).toEqual([id(1)])
   })
 
-  it("backfills on the first sync, then keeps to the rolling window", async () => {
+  it("backfills all history on the first sync, then keeps to the rolling window", async () => {
     await db.insert(settings).values({
       key: "forecast_start_date",
-      value: londonDate(daysAgo(150)),
+      value: londonDate(daysAgo(100)),
     })
     served = [timeEntry(1, daysAgo(150))]
     await syncSolidtime()
