@@ -10,7 +10,7 @@ import {
   xeroInvoice,
 } from "@/db/schema"
 import { withInvoiceLease } from "@/lib/invoice-ledger"
-import { untagReleasedRun } from "@/lib/solidtime/tags"
+import { untagReleasedRunLocked } from "@/lib/solidtime/tags"
 
 export type ReleaseResult =
   | { status: "busy" }
@@ -82,7 +82,7 @@ export async function releaseLocked(): Promise<
     .where(eq(invoiceRunReleasedEntry.untag, true))
   let untagFailed = 0
   for (const { id } of toUntag)
-    untagFailed += (await untagReleasedRun(id)).failed
+    untagFailed += (await untagReleasedRunLocked(id)).failed
 
   const dropped = await db.execute(sql`
     delete from invoice_run_deferred_entry d

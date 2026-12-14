@@ -452,9 +452,19 @@ export type UntagResult = {
  * Remove the tag a released run added from the entries that still carry it,
  * except where a live run has billed the entry again under the same tag.
  * Failures are recorded against the entries, never thrown, and a retry takes
- * only those left.
+ * only those left. Holds the `invoice` lease, and throws when an invoice is
+ * being created or tagged.
  */
 export async function untagReleasedRun(runId: string): Promise<UntagResult> {
+  const leased = await withInvoiceLease(() => untagReleasedRunLocked(runId))
+  if (!leased) throw new Error("Another invoice is being created or tagged.")
+  return leased.value
+}
+
+/** `untagReleasedRun` for a caller that already holds the `invoice` lease. */
+export async function untagReleasedRunLocked(
+  runId: string
+): Promise<UntagResult> {
   const [run] = await db
     .select({
       id: invoiceRun.id,
