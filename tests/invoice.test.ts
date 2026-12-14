@@ -380,19 +380,16 @@ describe("previewInvoice: the window", () => {
     expect(rows.filter((r) => r.timeEntryId === late)).toHaveLength(1)
   })
 
-  it("never bills time from before the project's first run", async () => {
-    const before = await addEntry({ start: "2026-03-09T09:00:00Z" })
-    await addRun({
-      windowFrom: "2026-03-09T18:00:00Z",
-      cutoffAt: "2026-03-10T18:00:00Z",
-      number: "99-901-I01",
-    })
-    const inRun = await addEntry({ start: "2026-03-10T09:00:00Z" })
+  it("bills time logged before a first invoice's earliest entry, back to the forecast start", async () => {
+    await addEntry({ start: "2026-02-03T09:00:00Z" })
+    expect((await createNow()).ok).toBe(true)
+    const late = await addEntry({ start: "2026-02-02T09:00:00Z" })
+    const beforeStart = await addEntry({ start: "2025-12-31T09:00:00Z" })
 
     const preview = await fresh()
 
-    expect(preview.entries.map((e) => e.id)).toEqual([inRun])
-    expect(preview.entries.map((e) => e.id)).not.toContain(before)
+    expect(preview.entries.map((e) => e.id)).toEqual([late])
+    expect(preview.entries.map((e) => e.id)).not.toContain(beforeStart)
   })
 
   it("starts after the last run when that is later than the last invoice", async () => {
