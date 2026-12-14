@@ -660,6 +660,8 @@ export type ForecastInput = {
   flaggedSentAt?: Record<string, string>
   /** Entries tagged for an invoice under their project's code: time logged late among them belongs to that invoice. */
   numberTaggedEntryIds?: string[]
+  /** Per project, the entries tagged with the number its next invoice will take. */
+  nextNumberTaggedEntryIds?: Record<string, string[]>
   overrides: OverrideInput[]
   /** Classified lines from at least three complete months before this one. */
   cash: CashLine[]
@@ -1025,6 +1027,7 @@ function unbilledDays(
   const freed = new Set(input.freedEntryIds ?? [])
   const flaggedAt = input.flaggedSentAt?.[project.id]
   const numbered = new Set(input.numberTaggedEntryIds ?? [])
+  const taggedNext = new Set(input.nextNumberTaggedEntryIds?.[project.id] ?? [])
   const late = lateBillable(input, project.id)
   const afterHold = (e: TimeEntryInput) =>
     !flaggedAt || new Date(e.start) > new Date(flaggedAt)
@@ -1040,9 +1043,11 @@ function unbilledDays(
       e.running ||
       e.seconds <= 0 ||
       e.date > to ||
-      (start <= cutoff && !billable(e)) ||
-      !e.projectId ||
-      !project.solidtimeProjectIds.includes(e.projectId) ||
+      // Tagged for the next number, it goes on that invoice whenever it was logged, prepaid or not.
+      (!taggedNext.has(e.id) &&
+        ((start <= cutoff && !billable(e)) ||
+          !e.projectId ||
+          !project.solidtimeProjectIds.includes(e.projectId))) ||
       billed.has(e.id)
     )
       continue
