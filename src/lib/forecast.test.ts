@@ -3577,6 +3577,8 @@ describe("days and cost from the ledger", () => {
     {
       invoiceId: "inv0",
       projectId: "pa",
+      windowFrom: "2026-04-30T23:00:00.000Z",
+      reconciled: false,
       cutoffAt: "2026-05-15T23:59:59.999Z",
       entries: [billedBy(early)],
       deferredEntryIds: [],
@@ -3584,6 +3586,8 @@ describe("days and cost from the ledger", () => {
     {
       invoiceId: "inv1",
       projectId: "pa",
+      windowFrom: "2026-05-15T23:59:59.999Z",
+      reconciled: false,
       cutoffAt: "2026-05-29T23:59:59.999Z",
       entries: [billedBy(late), billedBy(after)],
       deferredEntryIds: [],
@@ -3712,6 +3716,8 @@ describe("days and cost from the ledger", () => {
           {
             invoiceId: "inv1",
             projectId: "pa",
+            windowFrom: "2026-05-15T23:59:59.999Z",
+            reconciled: false,
             cutoffAt: "2026-05-29T22:59:59.999Z",
             entries: [billedBy(late)],
             deferredEntryIds: [],
@@ -3738,6 +3744,8 @@ describe("days and cost from the ledger", () => {
           {
             invoiceId: "inv1",
             projectId: "pa",
+            windowFrom: "2026-05-15T23:59:59.999Z",
+            reconciled: false,
             cutoffAt: "2026-05-29T10:00:00.000Z",
             entries: [billedBy(late)],
             deferredEntryIds: [timer.id],
@@ -3764,6 +3772,8 @@ describe("days and cost from the ledger", () => {
           {
             invoiceId: "inv1",
             projectId: "pa",
+            windowFrom: "2026-05-15T23:59:59.999Z",
+            reconciled: false,
             cutoffAt: "2026-05-29T10:00:00.000Z",
             entries: [billedBy(late)],
             deferredEntryIds: [],
@@ -3774,10 +3784,51 @@ describe("days and cost from the ledger", () => {
     const next = r.invoices.find(
       (i) => i.status === "forecast" && i.projectId === "pa"
     )!
-    // The 28th started before the cutoff and no invoice billed it: it is on none.
-    expect(next.trackedDays).toBe("1.0000")
+    // The 28th started before the cutoff but no invoice billed it: logged late, it is on the next.
+    expect(next.trackedDays).toBe("2.0000")
     expect(next.periodStart).toBe("2026-05-29")
     expect(next.basis).toBeNull()
+  })
+
+  it("bills time logged late only back to the app's first window, after reconciled history", () => {
+    const history = entry("u-c1", "st-a", "2026-05-12", 7.5)
+    const lateLogged = entry("u-c1", "st-a", "2026-05-28", 7.5)
+    const ownRun = (windowFrom: string) => ({
+      invoiceId: "inv1",
+      projectId: "pa",
+      windowFrom,
+      cutoffAt: "2026-05-29T10:00:00.000Z",
+      reconciled: false,
+      entries: [billedBy(late)],
+      deferredEntryIds: [],
+    })
+    const reconciledRun = {
+      invoiceId: "inv0",
+      projectId: "pa",
+      windowFrom: "1970-01-01T00:00:00.000Z",
+      cutoffAt: "2026-05-27T23:59:59.999Z",
+      reconciled: true,
+      entries: [],
+      deferredEntryIds: [],
+    }
+    const trackedDays = (ledger: ForecastInput["ledger"]) =>
+      run(
+        base({
+          entries: [late, history, lateLogged],
+          invoices: [
+            raised("inv0", "AAA-I1", "2026-05-27"),
+            raised("inv1", "AAA-I2", "2026-05-29"),
+          ],
+          ledger,
+        })
+      ).invoices.find((i) => i.status === "forecast" && i.projectId === "pa")!
+        .trackedDays
+
+    expect(trackedDays([ownRun("2026-05-15T23:59:59.999Z")])).toBe("1.0000")
+    expect(trackedDays([ownRun("2026-05-01T00:00:00.000Z")])).toBe("2.0000")
+    expect(
+      trackedDays([reconciledRun, ownRun("2026-05-01T00:00:00.000Z")])
+    ).toBe("1.0000")
   })
 
   it("starts from the cutoff on the first invoice still to come, past a missed one", () => {
@@ -3794,6 +3845,8 @@ describe("days and cost from the ledger", () => {
           {
             invoiceId: "inv1",
             projectId: "pa",
+            windowFrom: "2026-05-15T23:59:59.999Z",
+            reconciled: false,
             cutoffAt: "2026-05-29T10:00:00.000Z",
             entries: [billedBy(late)],
             deferredEntryIds: [],
