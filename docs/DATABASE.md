@@ -46,7 +46,7 @@ The app bills a project's tracked Solidtime time as a draft Xero invoice. Each a
 | `project_id`               | `uuid` not null                                  | FK `project.id`, `ON DELETE RESTRICT`: a project that has billed cannot be deleted.                                                                                                                                                               |
 | `window_from`, `window_to` | `timestamptz` not null                           | The billed window. Check `invoice_run_window_order`: `window_from < window_to`.                                                                                                                                                                   |
 | `cutoff_at`                | `timestamptz` not null                           | Where the project's next billing window starts, once this run is `created` or `tagged`.                                                                                                                                                           |
-| `status`                   | `invoice_run_status` not null, default `pending` | `pending`, `created`, `failed`, `tagged`.                                                                                                                                                                                                         |
+| `status`                   | `invoice_run_status` not null, default `pending` | `pending`, `created`, `failed`, `tagged`, `released` (Xero deleted or voided the run's invoice; see 4b and 4e).                                                                                                                                   |
 | `source`                   | `invoice_run_source` not null                    | `scheduled`, `manual`, or `reconciled` (a past Xero invoice the reconcile matched to the time it billed; see 4d).                                                                                                                                 |
 | `xero_invoice_id`          | `uuid`                                           | The draft Xero created. No FK (see 4a). Unique (`invoice_run_xero_invoice_id_key`), several nulls allowed. Check `invoice_run_created_has_invoice`: set when `status` is `created` or `tagged`.                                                   |
 | `xero_invoice_number`      | `text`                                           | Unique ignoring case (index `invoice_run_xero_invoice_number_upper_key` on `upper(xero_invoice_number)`, as the app compares numbers); several nulls allowed. Check `invoice_run_created_has_number`: set when `status` is `created` or `tagged`. |
@@ -54,6 +54,7 @@ The app bills a project's tracked Solidtime time as a draft Xero invoice. Each a
 | `solidtime_total_gbp`      | `numeric(14,2)`                                  | Solidtime's billable total for the same time, when known, for comparison.                                                                                                                                                                         |
 | `due_date`                 | `date`                                           | The invoice's due date.                                                                                                                                                                                                                           |
 | `error`                    | `text`                                           | Why the run failed.                                                                                                                                                                                                                               |
+| `tag_name`, `tag_id`       | `text`                                           | The Solidtime tag the run put on its entries, stored when it first tagged, so a later template change never loses it; untagging a released run removes this tag. Null until then. Check `invoice_run_tag_pair`: both set or both null.            |
 | `created_by`               | `text`                                           | FK `user.id`, `ON DELETE SET NULL`: the run outlives the director who started it. Null for a scheduled run.                                                                                                                                       |
 | `created_at`               | `timestamptz` not null, default now              |                                                                                                                                                                                                                                                   |
 
@@ -87,6 +88,15 @@ Indexes on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice
 | `outcome`      | `invoice_cron_miss_outcome` not null | `skipped` (the preview was blocked, or another create held the lease) or `failed` (Xero or the create refused, or an error). |
 | `reason`       | `text` not null                      | The cron's reason, as shown on the page.                                                                                     |
 | `attempted_at` | `timestamptz` not null, default now  | The latest attempt that day.                                                                                                 |
+
+**`invoice_run_released_entry`**: a time entry a released run had billed. The release moves the run's `invoice_run_entry` rows here, so the time can be billed again, and keeps them to take the run's Solidtime tag off.
+
+| Column          | Type               | Notes                                                                                                                                                                                                                |
+| --------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`        | `uuid` not null    | FK `invoice_run.id`, `ON DELETE CASCADE`. PK with `time_entry_id`.                                                                                                                                                   |
+| `time_entry_id` | `uuid` not null    | The Solidtime time entry. No FK (see 4a).                                                                                                                                                                            |
+| `untag`         | `boolean` not null | The run's tag is still to come off the entry. Set when the entry was tagged; cleared once Solidtime confirms, once the tag is gone from Solidtime, or when a live run has billed the entry again under the same tag. |
+| `untag_error`   | `text`             | Why the last untag failed, or a note that the tag no longer exists in Solidtime.                                                                                                                                     |
 
 **`reconcile_decision`**: a director's answer for a past Xero invoice the reconcile could not match. One per invoice.
 
@@ -136,6 +146,7 @@ The ledger links to things the app does not own, and none of those links is a fo
 
 - `invoice_run_entry.time_entry_id` to `solidtime_time_entry`: the Solidtime sync deletes entries Solidtime no longer returns, and the ledger must outlive them, or deleted time could be billed again.
 - `invoice_run_deferred_entry.time_entry_id` to `solidtime_time_entry`, for the same reason: an entry deleted in Solidtime leaves its deferral behind, and is simply never billed.
+- `invoice_run_released_entry.time_entry_id` to `solidtime_time_entry`, for the same reason: the release record must outlive an entry deleted in Solidtime, which is then simply never billed again.
 - `invoice_run.xero_invoice_id` to `xero_invoice.invoice_id`: the run records the invoice when `POST /Invoices` returns, and the invoice cache only has it after the next sync.
 - `project.xero_item_code` to `xero_item.code`: the sync replaces the whole items cache on every run, and a code can move between items or vanish from Xero.
 
@@ -143,7 +154,7 @@ One link into a cache is a foreign key, on purpose: `reconcile_decision.xero_inv
 
 ### 4b. Run status is a workflow state
 
-`invoice_run.status` is a column, although statuses that follow from other rows are not. It records how far a run got: the create step sets `created` once Xero returns the draft, and the tag step sets `tagged` once the time entries carry the invoice tag. A run that fails is set to `failed` with the reason in `error`, and its entries are removed so the time can be billed again.
+`invoice_run.status` is a column, although statuses that follow from other rows are not. It records how far a run got: the create step sets `created` once Xero returns the draft, and the tag step sets `tagged` once the time entries carry the invoice tag. A run that fails is set to `failed` with the reason in `error`, and its entries are removed so the time can be billed again. A `created` or `tagged` run that is not `reconciled` is set to `released` by the sync once Xero shows its invoice `DELETED` or `VOIDED` (see 4e).
 
 ### 4c. The items cache is replaced, not merged
 
@@ -154,3 +165,11 @@ Xero returns every item on each request, so the sync deletes all `xero_item` row
 Invoices raised in Xero before the app, or outside it, are matched to the time entries they billed and recorded once as `invoice_run` rows with `source` `reconciled`, so the ledger stops that time being billed again. A director's `reconcile_decision` settles an invoice the matching could not. Because `xero_invoice_number` is unique, and the reconcile compares numbers case-insensitively, an invoice is never recorded when the ledger holds its number for another invoice, or when another invoice in Xero under the code has the same number. It stays flagged, and the preview starts after it.
 
 Time logged late is never billed from past invoices' time: not at or before the latest `cutoff_at` of a `reconciled` run that ends by the `window_from` of the app's first run, nor inside the window (`window_from`, `cutoff_at`] of a `reconciled` run that ends after it. Unbilled time there is time no past invoice matched: it may have been written off, billed as a lump sum or settled by a decision, so the app never bills it on its own. Late time in the app's own windows is still billed, even when a later past invoice was reconciled after them.
+
+### 4e. A deleted or voided invoice releases its run
+
+When Xero shows an app-created run's invoice `DELETED` or `VOIDED`, the sync releases the run under the `invoice` lease: its `invoice_run_entry` rows move to `invoice_run_released_entry`, its `status` becomes `released`, and its Solidtime tag is taken off the entries. The freed entries, and any its timer deferrals held, are billed by the next invoice of whichever project the entry sits in, whatever their start.
+
+A released run keeps its `xero_invoice_number`, so the number is never reused: the next invoice takes a new one, and an invoice raised by hand in Xero under the released number stays flagged ("number already in the ledger for another invoice", see 4d).
+
+A director may delete the app's draft and re-raise the time by hand. That invoice is flagged, so it never enters the ledger, and the freed entries would otherwise be offered again and billed twice. So a freed entry that started at or before the latest sent time of the project's flagged invoices is left out of the preview and the forecast, as that invoice may have billed it; freed entries that started after it are still billed. Settling the flagged invoice (4d) clears the hold. Entries a live run deferred for a running timer are not affected.
