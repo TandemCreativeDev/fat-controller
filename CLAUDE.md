@@ -23,6 +23,8 @@ pnpm gates          # typecheck, lint, test, build → PASS or FAIL: <step> (nee
 
 `src/db/schema` (tables; the invoice ledger is `src/db/schema/invoicing.ts`) → `src/lib/*.ts` pure logic and Zod (unit-tested) → `src/lib/*-store.ts` server-only queries → Server Components and server actions in `src/app/(app)`. Dashboards read SQL views only (M2+).
 
+Schema intent, constraints and design decisions: `docs/DATABASE.md`.
+
 ## Hard rules
 
 - The repo is **public**: no secrets, no Tandem financial data, client names or personal data in code, fixtures, seed or commit messages.

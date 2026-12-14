@@ -1,0 +1,109 @@
+# fat-controller database
+
+Related: [`.claude/rules/database.md`](../.claude/rules/database.md) for the rules every schema change follows, and `src/db/schema/*.ts` for the column-level source of truth. This document explains the intent behind the structure.
+
+## 1. Overview
+
+One Postgres database: Docker Postgres 17 locally, Neon in production, both reached through Drizzle and `pg`. Migrations live in `drizzle/` and run on every production build. Every table the MCP analyst may read is granted `SELECT` to the `fc_analyst` role in the migration that creates it, and decided in `src/lib/mcp/access.ts`.
+
+The schema falls into these areas, one file each under `src/db/schema`:
+
+| File                                                  | Holds                                                                                         |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `app.ts`                                              | `settings`: app-wide key/value settings.                                                      |
+| `auth.ts`                                             | Better Auth's `user`, `session`, `account`, `verification` and `rate_limit`.                  |
+| `oauth.ts`                                            | The MCP analyst's OAuth server (clients, tokens, consents) and `mcp_call`, its call log.      |
+| `xero.ts`                                             | The Xero connection, the sync's run, lock and cursors, and the raw Xero caches (`xero_*`).    |
+| `pnl.ts`                                              | `account_group` (how each Xero account is grouped), `xero_pnl_line` and the monthly P&L view. |
+| `ledger.ts`, `clients.ts`, `reporting.ts`, `staff.ts` | SQL views over the Xero caches that the dashboards read.                                      |
+| `forecast.ts`                                         | The Solidtime caches, projects, people, pay rates and the forecast's inputs and snapshots.    |
+| `invoicing.ts`                                        | The invoice ledger: which time each invoice run billed (section 3a).                          |
+
+---
+
+## 2. Design principles
+
+- **3NF by default.** Nothing derivable is stored; totals and statuses that follow from other rows are computed in `src/lib/*.ts` or a view.
+- **Every foreign key states its `ON DELETE`.** A link with no foreign key is a listed exception with its reason.
+- **Enums for fixed option sets, checks only where an enum cannot express the rule.**
+- **Caches of outside systems are replaceable.** The Xero and Solidtime tables hold what the last sync returned, plus `raw jsonb`. Nothing the app owns depends on a cached row surviving the next sync.
+- **Money is `numeric(14,2)` GBP.**
+- **Every constraint has an integration test** against Docker Postgres (`tests/*.test.ts`).
+
+---
+
+## 3. Schema domains
+
+### 3a. Invoicing
+
+The app bills a project's tracked Solidtime time as a draft Xero invoice. Each attempt is an `invoice_run`; each time entry it billed is an `invoice_run_entry`. The ledger is what stops the same time being billed twice.
+
+**`invoice_run`**: one attempt to bill a project's time over a window. Its `id` is sent to Xero as the invoice `Reference`.
+
+| Column                     | Type                                             | Notes                                                                                                                        |
+| -------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `id`                       | `uuid` PK                                        | Random. Also the Xero invoice `Reference`.                                                                                   |
+| `project_id`               | `uuid` not null                                  | FK `project.id`, `ON DELETE RESTRICT`: a project that has billed cannot be deleted.                                          |
+| `window_from`, `window_to` | `timestamptz` not null                           | The billed window. Check `invoice_run_window_order`: `window_from < window_to`.                                              |
+| `cutoff_at`                | `timestamptz` not null                           | Where the project's next billing window starts, once this run is `created` or `tagged`.                                      |
+| `status`                   | `invoice_run_status` not null, default `pending` | `pending`, `created`, `failed`, `tagged`.                                                                                    |
+| `source`                   | `invoice_run_source` not null                    | `scheduled` or `manual`.                                                                                                     |
+| `xero_invoice_id`          | `uuid`                                           | The draft Xero created. No FK (see 4a). Check `invoice_run_created_has_invoice`: set when `status` is `created` or `tagged`. |
+| `xero_invoice_number`      | `text`                                           | Unique (`invoice_run_xero_invoice_number_key`); several nulls allowed.                                                       |
+| `total_gbp`                | `numeric(14,2)` not null                         | What the run billed.                                                                                                         |
+| `solidtime_total_gbp`      | `numeric(14,2)`                                  | Solidtime's billable total for the same time, when known, for comparison.                                                    |
+| `due_date`                 | `date`                                           | The invoice's due date.                                                                                                      |
+| `error`                    | `text`                                           | Why the run failed.                                                                                                          |
+| `created_by`               | `text`                                           | FK `user.id`, `ON DELETE SET NULL`: the run outlives the director who started it. Null for a scheduled run.                  |
+| `created_at`               | `timestamptz` not null, default now              |                                                                                                                              |
+
+**`invoice_run_entry`**: a time entry a run billed. A failed run keeps no entries, so its time can be billed again.
+
+| Column             | Type                                                    | Notes                                                                                                              |
+| ------------------ | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `run_id`           | `uuid` not null                                         | FK `invoice_run.id`, `ON DELETE CASCADE`. PK with `time_entry_id`.                                                 |
+| `time_entry_id`    | `uuid` not null                                         | The Solidtime time entry. Unique (`invoice_run_entry_time_entry_id_key`): an entry is billed once. No FK (see 4a). |
+| `duration_seconds` | `integer` not null                                      | The duration billed. Check `invoice_run_entry_duration_positive`: greater than 0.                                  |
+| `tag_status`       | `invoice_entry_tag_status` not null, default `untagged` | `untagged`, `tagged`, `failed`: whether the invoice tag reached Solidtime.                                         |
+| `tag_error`        | `text`                                                  | Why tagging failed.                                                                                                |
+
+**`xero_item`**: Xero's inventory items, cached by the sync so an invoice line can name an item and its price.
+
+| Column             | Type                              | Notes                          |
+| ------------------ | --------------------------------- | ------------------------------ |
+| `item_id`          | `uuid` PK                         | Xero's `ItemID`.               |
+| `code`             | `text` not null                   | Unique (`xero_item_code_key`). |
+| `name`             | `text`                            |                                |
+| `is_sold`          | `boolean` not null, default false |                                |
+| `sales_unit_price` | `numeric(18,4)`                   | Xero's sales unit price.       |
+| `sales_tax_type`   | `text`                            |                                |
+| `updated_at`       | `timestamptz`                     | Xero's `UpdatedDateUTC`.       |
+| `raw`              | `jsonb` not null                  | The item as Xero returned it.  |
+
+**Invoice settings on `project`:**
+
+| Column                 | Type                                            | Notes                                                                             |
+| ---------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------- |
+| `xero_item_code`       | `text`                                          | The Xero item the invoice lines bill against. No FK (see 4a).                     |
+| `invoice_line_split`   | `invoice_line_split` not null, default `single` | `single` (one line) or `member` (one line per team member).                       |
+| `invoice_tag_template` | `text` not null, default `{number}`             | The tag written to each billed time entry; `{number}` becomes the invoice number. |
+
+---
+
+## 4. Key design decisions
+
+### 4a. No foreign keys into the caches
+
+The ledger links to three things the app does not own, and none of those links is a foreign key:
+
+- `invoice_run_entry.time_entry_id` to `solidtime_time_entry`: the Solidtime sync deletes entries Solidtime no longer returns, and the ledger must outlive them, or deleted time could be billed again.
+- `invoice_run.xero_invoice_id` to `xero_invoice.invoice_id`: the run records the invoice when `POST /Invoices` returns, and the invoice cache only has it after the next sync.
+- `project.xero_item_code` to `xero_item.code`: the sync replaces the whole items cache on every run, and a code can move between items or vanish from Xero.
+
+### 4b. Run status is a workflow state
+
+`invoice_run.status` is a column, although statuses that follow from other rows are not. It records how far a run got: the create step sets `created` once Xero returns the draft, and the tag step sets `tagged` once the time entries carry the invoice tag. A run that fails is set to `failed` with the reason in `error`, and its entries are removed so the time can be billed again.
+
+### 4c. The items cache is replaced, not merged
+
+Xero returns every item on each request, so the sync deletes all `xero_item` rows and inserts what Xero sent, in one transaction. Merging by `item_id` would break the unique `code` whenever two items swap codes or a new item takes the code of a renamed one.
