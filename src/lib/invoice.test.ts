@@ -108,6 +108,7 @@ describe("priceLines", () => {
       lines: [],
       totalDays: "0.0000",
       totalGbp: "0.00",
+      roundedDays: "0.0000",
     })
   })
 
@@ -119,6 +120,7 @@ describe("priceLines", () => {
       })
       expect(priced.totalDays).toBe("4.0000")
       expect(priced.totalGbp).toBe("1600.00")
+      expect(priced.roundedDays).toBe("5.2500")
     })
 
     it("leaves an invoice under the cap alone", () => {

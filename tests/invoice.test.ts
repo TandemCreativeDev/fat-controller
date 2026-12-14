@@ -796,6 +796,15 @@ describe("previewInvoice: the window", () => {
     ])
     expect(preview.totalDays).toBe("1.5000")
     expect(preview.entries).toHaveLength(2)
+    // The cap cuts 3 days to 1.5, but only rounding counts towards the balance.
+    expect(preview.exactDays).toBe("3.0000")
+    expect(
+      preview.roundings.map((o) => [o.direction, o.totalDays, o.roundingDays])
+    ).toEqual([
+      ["nearest", "1.5000", "0.0000"],
+      ["up", "1.5000", "0.0000"],
+      ["down", "1.5000", "0.0000"],
+    ])
   })
 })
 
@@ -1260,6 +1269,31 @@ describe("createInvoice", () => {
     )
   })
 
+  it("posts the days rounded the way the director chose, on the fingerprint every way shares", async () => {
+    // 11.5 hours is 1.5333 days: 1.5 to the nearest quarter, 1.75 up.
+    await addEntry({ start: "2026-03-04T09:00:00Z" })
+    const preview = await fresh()
+    for (const direction of ["up", "down"] as const)
+      expect(
+        (await previewInvoice(projectId, UNTIL, direction)).fingerprint
+      ).toBe(preview.fingerprint)
+
+    const result = await createInvoice(
+      projectId,
+      UNTIL,
+      preview.fingerprint,
+      { source: "scheduled" },
+      "up"
+    )
+
+    expect(result).toMatchObject({ ok: true })
+    const [post] = posts()
+    expect((post.body as { LineItems: unknown[] }).LineItems[0]).toMatchObject({
+      Quantity: 1.75,
+      LineAmount: "700.00",
+    })
+  })
+
   it("tags the entries and marks the run tagged", async () => {
     const result = await createNow()
 
@@ -1301,6 +1335,23 @@ describe("createInvoice", () => {
     it("when the preview changed", async () => {
       const preview = await fresh()
       await addEntry({ start: "2026-03-04T09:00:00Z" })
+
+      const result = await createInvoice(
+        projectId,
+        UNTIL,
+        preview.fingerprint,
+        { source: "scheduled" }
+      )
+
+      expect(await refused(result)).toMatchObject({ reason: "changed" })
+    })
+
+    it("when the lines were split another way since the preview", async () => {
+      const preview = await fresh()
+      await db
+        .update(project)
+        .set({ invoiceLineSplit: "member" })
+        .where(eq(project.id, projectId))
 
       const result = await createInvoice(
         projectId,

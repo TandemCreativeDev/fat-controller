@@ -659,6 +659,7 @@ export const NESTED: readonly NestedShape[] = [
       direction: true,
       totalDays: true,
       totalGbp: true,
+      roundingDays: true,
     }
   ),
   shape<InvoicingProject["preview"]["window"]>(
