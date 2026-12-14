@@ -3790,44 +3790,69 @@ describe("days and cost from the ledger", () => {
     expect(next.basis).toBeNull()
   })
 
-  it("bills time logged late only back to the app's first window, after reconciled history", () => {
+  it("bills time logged late back to the forecast start, never inside a reconciled invoice's time", () => {
     const history = entry("u-c1", "st-a", "2026-05-12", 7.5)
     const lateLogged = entry("u-c1", "st-a", "2026-05-28", 7.5)
-    const ownRun = (windowFrom: string) => ({
-      invoiceId: "inv1",
+    const ledgerRun = (
+      invoiceId: string,
+      windowFrom: string,
+      cutoffAt: string,
+      reconciled: boolean,
+      entries: TimeEntryInput[] = []
+    ) => ({
+      invoiceId,
       projectId: "pa",
       windowFrom,
-      cutoffAt: "2026-05-29T10:00:00.000Z",
-      reconciled: false,
-      entries: [billedBy(late)],
+      cutoffAt,
+      reconciled,
+      entries: entries.map(billedBy),
       deferredEntryIds: [],
     })
-    const reconciledRun = {
-      invoiceId: "inv0",
-      projectId: "pa",
-      windowFrom: "1970-01-01T00:00:00.000Z",
-      cutoffAt: "2026-05-27T23:59:59.999Z",
-      reconciled: true,
-      entries: [],
-      deferredEntryIds: [],
-    }
     const trackedDays = (ledger: ForecastInput["ledger"]) =>
       run(
         base({
           entries: [late, history, lateLogged],
           invoices: [
-            raised("inv0", "AAA-I1", "2026-05-27"),
+            raised("inv0", "AAA-I1", "2026-05-20"),
             raised("inv1", "AAA-I2", "2026-05-29"),
           ],
           ledger,
         })
       ).invoices.find((i) => i.status === "forecast" && i.projectId === "pa")!
         .trackedDays
+    const end = "2026-05-29T10:00:00.000Z"
 
-    expect(trackedDays([ownRun("2026-05-15T23:59:59.999Z")])).toBe("1.0000")
-    expect(trackedDays([ownRun("2026-05-01T00:00:00.000Z")])).toBe("2.0000")
+    // Before the first run's window, back to the forecast start.
     expect(
-      trackedDays([reconciledRun, ownRun("2026-05-01T00:00:00.000Z")])
+      trackedDays([
+        ledgerRun("inv1", "2026-05-15T23:59:59.999Z", end, false, [late]),
+      ])
+    ).toBe("2.0000")
+    // Pre-app history the reconcile recorded stays out.
+    expect(
+      trackedDays([
+        ledgerRun(
+          "inv0",
+          "1970-01-01T00:00:00.000Z",
+          "2026-05-20T17:00:00.000Z",
+          true,
+          [late]
+        ),
+        ledgerRun("inv1", "2026-05-20T17:00:00.000Z", end, false),
+      ])
+    ).toBe("1.0000")
+    // An app window before a later reconciled invoice still bills its late time; the reconciled window does not.
+    expect(
+      trackedDays([
+        ledgerRun(
+          "inv0",
+          "2026-05-01T00:00:00.000Z",
+          "2026-05-20T17:00:00.000Z",
+          false,
+          [late]
+        ),
+        ledgerRun("inv1", "2026-05-20T17:00:00.000Z", end, true),
+      ])
     ).toBe("1.0000")
   })
 
