@@ -5,7 +5,11 @@ import { and, asc, eq, gte, ne } from "drizzle-orm"
 import { db } from "@/db"
 import { invoiceRun, project } from "@/db/schema"
 import { londonDate } from "@/lib/forecast"
-import { createInvoice, previewInvoice } from "@/lib/invoice-store"
+import {
+  createInvoice,
+  lastCompleteSync,
+  previewInvoice,
+} from "@/lib/invoice-store"
 import { isInvoiceDay } from "@/lib/invoice-schedule"
 import { londonMidnight } from "@/lib/solidtime/records"
 
@@ -58,8 +62,11 @@ async function invoiceProject(
 
 /**
  * Create a draft invoice for each active client project whose invoice date is
- * today in London. One project's failure never stops the others, and a project
- * that already has a run today is left alone, so a second call does nothing.
+ * today in London, billing time up to the last complete sync (never past
+ * `now`), so no invoice passes time the sync has not brought in; the preview
+ * blocks a sync older than today. One project's failure never stops
+ * the others, and a project that already has a run today is left alone, so a
+ * second call does nothing.
  */
 export async function runInvoiceCron(now = new Date()): Promise<{
   date: string
@@ -67,7 +74,7 @@ export async function runInvoiceCron(now = new Date()): Promise<{
 }> {
   const today = londonDate(now)
   const startOfToday = londonMidnight(today)
-  const [projects, todaysRuns] = await Promise.all([
+  const [projects, todaysRuns, syncedAt] = await Promise.all([
     db
       .select()
       .from(project)
@@ -83,7 +90,9 @@ export async function runInvoiceCron(now = new Date()): Promise<{
           ne(invoiceRun.source, "reconciled")
         )
       ),
+    lastCompleteSync(),
   ])
+  const until = syncedAt && syncedAt < now ? syncedAt : now
   const hasRunToday = new Set(todaysRuns.map((r) => r.projectId))
 
   const results: CronOutcome[] = []
@@ -104,7 +113,7 @@ export async function runInvoiceCron(now = new Date()): Promise<{
       try {
         results.push({
           ...about,
-          ...(await invoiceProject(p.id, startOfToday)),
+          ...(await invoiceProject(p.id, until)),
         })
       } catch (err) {
         results.push({
