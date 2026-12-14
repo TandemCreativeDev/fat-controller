@@ -199,8 +199,12 @@ export type LedgerEntryInput = {
 export type LedgerRunInput = {
   invoiceId: string
   projectId: string
+  /** The instant the billed window opened after. */
+  windowFrom: string
   /** The instant up to which the project's time was billed. */
   cutoffAt: string
+  /** A past invoice the reconcile recorded, not one the app made. */
+  reconciled: boolean
   entries: LedgerEntryInput[]
   /** Entries it left out while their timer ran, which the next invoice bills. */
   deferredEntryIds: string[]
@@ -961,8 +965,27 @@ function syncedRuns(input: ForecastInput): LedgerRunInput[] {
 }
 
 /**
+ * Where time logged late is billed back to, as the invoice preview does: the
+ * window of the project's first run the app made, and never at or before the
+ * latest past invoice the reconcile recorded. Null with no run the app made.
+ */
+function lateFrom(input: ForecastInput, projectId: string): Date | null {
+  const runs = input.ledger.filter((r) => r.projectId === projectId)
+  const own = runs.filter((r) => !r.reconciled)
+  if (own.length === 0) return null
+  const times = [
+    Math.min(...own.map((r) => new Date(r.windowFrom).getTime())),
+    ...runs
+      .filter((r) => r.reconciled)
+      .map((r) => new Date(r.cutoffAt).getTime()),
+  ]
+  return new Date(Math.max(...times))
+}
+
+/**
  * Days per person from finished entries no synced invoice billed that started
- * after the cutoff, or that a run of the project left out while their timer ran.
+ * after the cutoff, that a run of the project left out while their timer ran,
+ * or that were logged late: started inside an earlier run's window.
  */
 function unbilledDays(
   input: ForecastInput,
@@ -980,14 +1003,16 @@ function unbilledDays(
       .filter((r) => r.projectId === project.id)
       .flatMap((r) => r.deferredEntryIds)
   )
+  const late = lateFrom(input, project.id)
   const perDay = new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
   const out = new Map<string, Dec>()
   for (const e of input.entries) {
+    const start = new Date(e.start)
     if (
       e.running ||
       e.seconds <= 0 ||
       e.date > to ||
-      (new Date(e.start) <= cutoff && !deferred.has(e.id)) ||
+      (start <= cutoff && !deferred.has(e.id) && !(late && start > late)) ||
       !e.projectId ||
       !project.solidtimeProjectIds.includes(e.projectId) ||
       billed.has(e.id)

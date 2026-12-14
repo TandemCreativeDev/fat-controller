@@ -338,7 +338,9 @@ export async function loadForecastInput(
         id: invoiceRun.id,
         projectId: invoiceRun.projectId,
         invoiceId: invoiceRun.xeroInvoiceId,
+        windowFrom: invoiceRun.windowFrom,
         cutoffAt: invoiceRun.cutoffAt,
+        source: invoiceRun.source,
       })
       .from(invoiceRun)
       .where(inArray(invoiceRun.status, ["created", "tagged"])),
@@ -487,7 +489,9 @@ export async function loadForecastInput(
             {
               invoiceId: r.invoiceId,
               projectId: r.projectId,
+              windowFrom: r.windowFrom.toISOString(),
               cutoffAt: r.cutoffAt.toISOString(),
+              reconciled: r.source === "reconciled",
               entries: ledgerEntries
                 .filter((e) => e.runId === r.id)
                 .map((e) => ({
