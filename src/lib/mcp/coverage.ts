@@ -12,6 +12,7 @@ import type {
   MonthBreakdown,
   ReserveWithdrawal,
   RunningCostTally,
+  SetAsideProgress,
   TimelineEvent,
 } from "@/lib/forecast"
 import type { ForecastPageData } from "@/lib/forecast-store"
@@ -334,6 +335,20 @@ export const NESTED: readonly NestedShape[] = [
     recurring: true,
     single: true,
   }),
+  shape<SetAsideProgress>("get_forecast", "setAsides", {
+    since: true,
+    owed: true,
+    moved: true,
+    repaidBorrowing: true,
+    stillToMove: true,
+    ahead: true,
+    byDay: true,
+  }),
+  shape<SetAsideProgress["byDay"]>("get_forecast", "setAsides.byDay", {
+    date: true,
+    owed: true,
+    stillToMove: true,
+  }),
   shape<ReserveWithdrawal[]>("get_forecast", "reserveWithdrawals", {
     sourceId: true,
     date: true,
@@ -385,6 +400,21 @@ export const NESTED: readonly NestedShape[] = [
   shape<SetAsidesPage>("get_set_asides", "", {
     years: true,
     setAsideRate: true,
+    progress: true,
+  }),
+  shape<SetAsideProgress>("get_set_asides", "progress", {
+    since: true,
+    owed: true,
+    moved: true,
+    repaidBorrowing: true,
+    stillToMove: true,
+    ahead: true,
+    byDay: true,
+  }),
+  shape<SetAsideProgress["byDay"]>("get_set_asides", "progress.byDay", {
+    date: true,
+    owed: true,
+    stillToMove: true,
   }),
   shape<PaidYear[]>("get_set_asides", "years", {
     start: true,
