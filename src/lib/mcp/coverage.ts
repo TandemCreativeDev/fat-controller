@@ -1,22 +1,8 @@
 import type { getClientMonthGrid, getClientTable } from "@/lib/clients-store"
 import type { CtPage, SetAsidesPage } from "@/lib/ct-store"
-import type {
-  AccuracyRow,
-  BillPlan,
-  BuiltInvoice,
-  CashMonth,
-  ExpectedMoney,
-  ForecastResult,
-  ForecastWarning,
-  InvoicePayment,
-  MonthBreakdown,
-  ReserveWithdrawal,
-  RunningCostTally,
-  SetAsideProgress,
-  TimelineEvent,
-} from "@/lib/forecast"
+import type { ForecastResult } from "@/lib/forecast"
 import type { ForecastPageData } from "@/lib/forecast-store"
-import type { PaidInvoice, PaidYear } from "@/lib/forecast-views"
+import type { billCardKind } from "@/lib/forecast-views"
 import type { InvoicePreview, Warning } from "@/lib/invoice-store"
 import type {
   InvoicingPage,
@@ -192,30 +178,59 @@ export type NestedShape = {
   tool: ToolName
   /** Dot path from the result's root: "" is the root, arrays are walked through. */
   path: string
-  /** Returned by the tool as it is, or hidden with a reason (and so never returned). */
-  fields: Record<string, true | Hidden>
+  /**
+   * Returned by the tool as it is, or hidden with a reason (and so never
+   * returned). A field holding objects needs its own shape at `path.field`, or
+   * `deeper` with the reason it has none.
+   */
+  fields: Record<string, true | Hidden | Deeper>
 }
+
+/** A returned field holding objects that has no shape of its own, and why. */
+type Deeper = { deeper: string }
 
 /** `T` is the shape or an array of it: the fields are typed against one element. */
 const shape = <T>(
   tool: ToolName,
   path: string,
-  fields: Record<FieldsOf<ElementOf<T>>, true | Hidden>
+  fields: Record<FieldsOf<ElementOf<T>>, true | Hidden | Deeper>
 ): NestedShape => ({ tool, path, fields })
 
 type Ready = Extract<ForecastResult, { blocked: false }>
+type RunningCostGroup = Ready["runningCosts"]["recurring"][number]
+
+const RUNNING_COST_GROUP: Record<keyof RunningCostGroup, true> = {
+  key: true,
+  label: true,
+  recurring: true,
+  total: true,
+  perMonth: true,
+  fixedAmount: true,
+  charges: true,
+}
+
+const RUNNING_COST_CHARGE: Record<
+  keyof RunningCostGroup["charges"][number],
+  true
+> = {
+  sourceId: true,
+  date: true,
+  amount: true,
+  oneOff: true,
+  status: true,
+  canMark: true,
+}
 
 /**
- * Every array or object a tool returns, one level down from its result (and
- * the paid invoices inside each set-aside year and each project's invoice
- * preview), with each field it carries.
- * Typed against the app's types, so a new nested field fails the typecheck
- * until it's listed here; tests/mcp-parity.test.ts then checks real tool
- * output carries nothing that isn't. Results built inline in server.ts are
- * written by the tool itself, so aren't listed.
+ * Every array or object a tool returns, at any depth, with each field it
+ * carries. Typed against what each tool returns, so a new nested field fails
+ * the typecheck until it's listed here; tests/mcp-parity.test.ts then checks
+ * real tool output carries nothing that isn't, and that every field holding
+ * objects has a shape of its own or says why not. Results built inline in
+ * server.ts are written by the tool itself, so aren't listed.
  */
 export const NESTED: readonly NestedShape[] = [
-  shape<MonthBreakdown[]>("get_forecast", "months", {
+  shape<Ready["months"]>("get_forecast", "months", {
     month: true,
     opening: true,
     invoicesLanding: true,
@@ -247,7 +262,7 @@ export const NESTED: readonly NestedShape[] = [
     payoutDate: true,
     addsUp: true,
   }),
-  shape<TimelineEvent[]>("get_forecast", "timeline", {
+  shape<Ready["timeline"]>("get_forecast", "timeline", {
     date: true,
     amount: true,
     type: true,
@@ -258,7 +273,7 @@ export const NESTED: readonly NestedShape[] = [
     actual: true,
     balance: true,
   }),
-  shape<BuiltInvoice[]>("get_forecast", "invoices", {
+  shape<Ready["invoices"]>("get_forecast", "invoices", {
     key: true,
     projectId: true,
     projectName: true,
@@ -292,7 +307,7 @@ export const NESTED: readonly NestedShape[] = [
     customId: true,
     customNote: true,
   }),
-  shape<ExpectedMoney[]>("get_forecast", "expectedMoney", {
+  shape<Ready["expectedMoney"]>("get_forecast", "expectedMoney", {
     key: true,
     projectName: true,
     invoiceNumber: true,
@@ -306,26 +321,31 @@ export const NESTED: readonly NestedShape[] = [
     note: true,
     source: true,
   }),
-  shape<BillPlan[]>("get_forecast", "bills", {
-    id: true,
-    personId: true,
-    personName: true,
-    issuedOn: true,
-    periodStart: true,
-    periodEnd: true,
-    amount: true,
-    dueOn: true,
-    payOrder: true,
-    plannedPayOn: true,
-    status: true,
-    paidOn: true,
-    paidAmount: true,
-    paidSource: true,
-    paidByBankTransactionId: true,
-    source: true,
-    expectedPayOn: true,
-  }),
-  shape<RunningCostTally>("get_forecast", "runningCosts", {
+  shape<Ready["bills"][number] & { card: ReturnType<typeof billCardKind> }>(
+    "get_forecast",
+    "bills",
+    {
+      id: true,
+      personId: true,
+      personName: true,
+      issuedOn: true,
+      periodStart: true,
+      periodEnd: true,
+      amount: true,
+      dueOn: true,
+      payOrder: true,
+      plannedPayOn: true,
+      status: true,
+      paidOn: true,
+      paidAmount: true,
+      paidSource: true,
+      paidByBankTransactionId: true,
+      source: true,
+      expectedPayOn: true,
+      card: true,
+    }
+  ),
+  shape<Ready["runningCosts"]>("get_forecast", "runningCosts", {
     average: true,
     averageFromBank: true,
     spent: true,
@@ -335,7 +355,7 @@ export const NESTED: readonly NestedShape[] = [
     recurring: true,
     single: true,
   }),
-  shape<SetAsideProgress>("get_forecast", "setAsides", {
+  shape<Ready["setAsides"]>("get_forecast", "setAsides", {
     since: true,
     owed: true,
     moved: true,
@@ -344,19 +364,19 @@ export const NESTED: readonly NestedShape[] = [
     ahead: true,
     byDay: true,
   }),
-  shape<SetAsideProgress["byDay"]>("get_forecast", "setAsides.byDay", {
+  shape<Ready["setAsides"]["byDay"]>("get_forecast", "setAsides.byDay", {
     date: true,
     owed: true,
     stillToMove: true,
   }),
-  shape<ReserveWithdrawal[]>("get_forecast", "reserveWithdrawals", {
+  shape<Ready["reserveWithdrawals"]>("get_forecast", "reserveWithdrawals", {
     sourceId: true,
     date: true,
     amount: true,
     description: true,
     correction: true,
   }),
-  shape<CashMonth[]>("get_forecast", "cashHistory", {
+  shape<Ready["cashHistory"]>("get_forecast", "cashHistory", {
     month: true,
     moneyIn: true,
     contractors: true,
@@ -367,7 +387,7 @@ export const NESTED: readonly NestedShape[] = [
     fromReserve: true,
     clients: true,
   }),
-  shape<InvoicePayment[]>("get_forecast", "invoicePayments", {
+  shape<Ready["invoicePayments"]>("get_forecast", "invoicePayments", {
     invoiceId: true,
     paidOn: true,
     amount: true,
@@ -376,11 +396,11 @@ export const NESTED: readonly NestedShape[] = [
     month: true,
     day: true,
   }),
-  shape<ForecastWarning[]>("get_forecast", "warnings", {
+  shape<ForecastPageData["warnings"]>("get_forecast", "warnings", {
     kind: true,
     message: true,
   }),
-  shape<AccuracyRow[]>("get_forecast", "accuracy", {
+  shape<ForecastPageData["accuracy"]>("get_forecast", "accuracy", {
     invoiceId: true,
     invoiceNumber: true,
     projectName: true,
@@ -397,12 +417,45 @@ export const NESTED: readonly NestedShape[] = [
     { bankTransactionId: true, personId: true, date: true, amount: true }
   ),
 
+  shape<Ready["runningCosts"]["months"]>(
+    "get_forecast",
+    "runningCosts.months",
+    {
+      month: true,
+      spent: true,
+      forecast: true,
+      total: true,
+      oneOffs: true,
+      inAverage: true,
+    }
+  ),
+  shape<Ready["runningCosts"]["recurring"]>(
+    "get_forecast",
+    "runningCosts.recurring",
+    RUNNING_COST_GROUP
+  ),
+  shape<Ready["runningCosts"]["recurring"][number]["charges"]>(
+    "get_forecast",
+    "runningCosts.recurring.charges",
+    RUNNING_COST_CHARGE
+  ),
+  shape<Ready["runningCosts"]["single"]>(
+    "get_forecast",
+    "runningCosts.single",
+    RUNNING_COST_GROUP
+  ),
+  shape<Ready["runningCosts"]["single"][number]["charges"]>(
+    "get_forecast",
+    "runningCosts.single.charges",
+    RUNNING_COST_CHARGE
+  ),
+
   shape<SetAsidesPage>("get_set_asides", "", {
     years: true,
     setAsideRate: true,
     progress: true,
   }),
-  shape<SetAsideProgress>("get_set_asides", "progress", {
+  shape<SetAsidesPage["progress"]>("get_set_asides", "progress", {
     since: true,
     owed: true,
     moved: true,
@@ -411,12 +464,16 @@ export const NESTED: readonly NestedShape[] = [
     ahead: true,
     byDay: true,
   }),
-  shape<SetAsideProgress["byDay"]>("get_set_asides", "progress.byDay", {
-    date: true,
-    owed: true,
-    stillToMove: true,
-  }),
-  shape<PaidYear[]>("get_set_asides", "years", {
+  shape<SetAsidesPage["progress"]["byDay"]>(
+    "get_set_asides",
+    "progress.byDay",
+    {
+      date: true,
+      owed: true,
+      stillToMove: true,
+    }
+  ),
+  shape<SetAsidesPage["years"]>("get_set_asides", "years", {
     start: true,
     end: true,
     countedFrom: true,
@@ -424,21 +481,25 @@ export const NESTED: readonly NestedShape[] = [
     ctPaid: true,
     invoices: true,
   }),
-  shape<PaidInvoice[]>("get_set_asides", "years.invoices", {
-    invoiceId: true,
-    paidOn: true,
-    invoiceNumber: true,
-    title: true,
-    clientName: true,
-    paid: true,
-    netAmount: true,
-    contractorCost: true,
-    profit: true,
-    setAside: true,
-    partPaid: true,
-    noCostMatched: true,
-    basis: true,
-  }),
+  shape<SetAsidesPage["years"][number]["invoices"]>(
+    "get_set_asides",
+    "years.invoices",
+    {
+      invoiceId: true,
+      paidOn: true,
+      invoiceNumber: true,
+      title: true,
+      clientName: true,
+      paid: true,
+      netAmount: true,
+      contractorCost: true,
+      profit: true,
+      setAside: true,
+      partPaid: true,
+      noCostMatched: true,
+      basis: true,
+    }
+  ),
 
   shape<CtPage>("get_corporation_tax", "", {
     years: true,
@@ -460,12 +521,70 @@ export const NESTED: readonly NestedShape[] = [
     short: true,
     parts: true,
     ctPaid: true,
-    paid: true,
+    paid: {
+      deeper:
+        "The year's paid invoices as get_set_asides returns them, mapped under its years.",
+    },
   }),
   shape<CtPage["compare"]>("get_corporation_tax", "compare", {
     bars: true,
     gaps: true,
     reserveOwed: true,
+  }),
+
+  shape<CtPage["years"][number]["estimate"]>(
+    "get_corporation_tax",
+    "years.estimate",
+    {
+      profit: true,
+      taxableProfit: true,
+      inProgress: true,
+      projectedProfit: true,
+      ct: true,
+      rate: true,
+      band: true,
+      periodDays: true,
+      elapsedDays: true,
+      working: true,
+    }
+  ),
+  shape<CtPage["years"][number]["estimate"]["working"]>(
+    "get_corporation_tax",
+    "years.estimate.working",
+    {
+      profit: true,
+      ct: true,
+      rate: true,
+      band: true,
+      lowerLimit: true,
+      upperLimit: true,
+      mainRateTax: true,
+      relief: true,
+    }
+  ),
+  shape<CtPage["years"][number]["parts"]>(
+    "get_corporation_tax",
+    "years.parts",
+    {
+      key: true,
+      label: true,
+      amount: true,
+      percent: true,
+      percentLabel: true,
+      colour: true,
+      days: true,
+    }
+  ),
+  shape<CtPage["compare"]["bars"]>("get_corporation_tax", "compare.bars", {
+    key: true,
+    label: true,
+    amount: true,
+    percent: true,
+  }),
+  shape<CtPage["compare"]["gaps"]>("get_corporation_tax", "compare.gaps", {
+    key: true,
+    label: true,
+    amount: true,
   }),
 
   shape<InvoicingPage>("get_invoicing", "", {
@@ -509,6 +628,52 @@ export const NESTED: readonly NestedShape[] = [
       fingerprint: true,
     }
   ),
+  shape<InvoicingProject["preview"]["window"]>(
+    "get_invoicing",
+    "projects.preview.window",
+    {
+      from: true,
+      to: true,
+    }
+  ),
+  shape<InvoicingProject["preview"]["lines"]>(
+    "get_invoicing",
+    "projects.preview.lines",
+    {
+      description: true,
+      seconds: true,
+      days: true,
+      unitPriceGbp: true,
+      totalGbp: true,
+    }
+  ),
+  shape<InvoicingProject["preview"]["warnings"]>(
+    "get_invoicing",
+    "projects.preview.warnings",
+    {
+      kind: true,
+      message: true,
+      count: true,
+      timers: true,
+    }
+  ),
+  shape<
+    Extract<
+      InvoicingProject["preview"]["warnings"][number],
+      { kind: "timer_running" }
+    >["timers"]
+  >("get_invoicing", "projects.preview.warnings.timers", {
+    name: true,
+    since: true,
+  }),
+  shape<InvoicingProject["preview"]["problems"]>(
+    "get_invoicing",
+    "projects.preview.problems",
+    {
+      kind: true,
+      message: true,
+    }
+  ),
   shape<InvoicingRun[]>("get_invoicing", "runs", {
     id: true,
     createdAt: true,
@@ -522,6 +687,10 @@ export const NESTED: readonly NestedShape[] = [
     error: true,
     untaggedEntries: true,
     runningTimers: true,
+  }),
+  shape<InvoicingRun["runningTimers"]>("get_invoicing", "runs.runningTimers", {
+    name: true,
+    since: true,
   }),
   shape<InvoicingPastInvoices[]>("get_invoicing", "pastInvoices", {
     projectId: true,
@@ -583,7 +752,12 @@ export const NESTED: readonly NestedShape[] = [
   shape<Awaited<ReturnType<typeof getClientMonthGrid>>["clients"]>(
     "get_clients",
     "byMonth.clients",
-    { contactId: true, name: true, byMonth: true, total: true }
+    {
+      contactId: true,
+      name: true,
+      byMonth: { deeper: "An amount keyed by each month in byMonth.months." },
+      total: true,
+    }
   ),
 
   shape<Awaited<ReturnType<typeof getStaffPay>>>("get_staff_pay", "", {
@@ -595,7 +769,7 @@ export const NESTED: readonly NestedShape[] = [
   shape<StaffMember[]>("get_staff_pay", "staff", {
     key: true,
     name: true,
-    byMonth: true,
+    byMonth: { deeper: "An amount keyed by each month in months." },
     total: true,
     firstPaid: true,
     lastPaid: true,
@@ -629,3 +803,6 @@ export const SETTINGS: Record<SettingKey, true | Hidden> = {
 
 export const isHidden = (v: unknown): v is Hidden =>
   typeof v === "object" && v !== null && "hidden" in v
+
+export const isDeeper = (v: unknown): v is Deeper =>
+  typeof v === "object" && v !== null && "deeper" in v
