@@ -42,6 +42,14 @@ function ProjectForm({
     ...solidtime.filter((o) => !mapped.includes(o.value) && !o.usedBy),
     ...solidtime.filter((o) => !mapped.includes(o.value) && o.usedBy),
   ]
+  const itemCode = row?.xeroItemCode
+  const itemOptions =
+    itemCode && !items.some((i) => i.value === itemCode)
+      ? [
+          ...items,
+          { value: itemCode, label: `${itemCode} (not in synced items)` },
+        ]
+      : items
   return (
     <ActionForm
       action={saveProject}
@@ -135,7 +143,7 @@ function ProjectForm({
               label="Xero item"
               hint="Its price must equal the charge rate"
               defaultValue={row?.xeroItemCode ?? ""}
-              options={[{ value: "", label: "None" }, ...items]}
+              options={[{ value: "", label: "None" }, ...itemOptions]}
             />
             <SelectField
               name="invoiceLineSplit"
