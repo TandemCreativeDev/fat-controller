@@ -458,16 +458,21 @@ export async function reconcileReport(
   }))
 }
 
-/** Whether the run holds an entry tagged for another invoice, or misses one tagged for its own. */
+/**
+ * Whether the run holds an entry tagged for another invoice, or misses one
+ * tagged for its own. A skipped invoice takes no entries, its tagged ones included.
+ */
 function tagsMoved(
   run: Loaded["reconciledRuns"][number],
-  taggedTo: Loaded["taggedTo"]
+  taggedTo: Loaded["taggedTo"],
+  skipped: boolean
 ): boolean {
   const own = run.number?.toUpperCase()
   for (const id of run.entryIds) {
     const to = taggedTo.get(id)
     if (to && to !== own) return true
   }
+  if (skipped) return false
   for (const [id, to] of taggedTo)
     if (to === own && !run.entryIds.has(id)) return true
   return false
@@ -482,6 +487,9 @@ function tagsMoved(
  */
 function driftFrom(l: Loaded): number | null {
   const sentAt = new Map(l.results.map((r) => [r.invoiceId, r.sentAt]))
+  const skipped = new Set(
+    l.results.filter((r) => r.decision === "skip").map((r) => r.invoiceId)
+  )
   const drifted = l.reconciledRuns.flatMap((run) => {
     const status = l.facts.get(run.invoiceId ?? "")?.status
     const sent = sentAt.get(run.invoiceId ?? "")
@@ -489,7 +497,7 @@ function driftFrom(l: Loaded): number | null {
     if (
       billsTime(status) &&
       sent.getTime() === run.cutoffAt.getTime() &&
-      !tagsMoved(run, l.taggedTo)
+      !tagsMoved(run, l.taggedTo, skipped.has(run.invoiceId ?? ""))
     )
       return []
     return [Math.min(run.cutoffAt.getTime(), sent.getTime())]

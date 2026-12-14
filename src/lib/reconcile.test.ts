@@ -678,4 +678,47 @@ describe("reconcile with invoice-number tags", () => {
     })
     expect(forNumber(results, "99-901-I02").entryIds).toEqual([tagged.id])
   })
+
+  describe("on an invoice a director settled", () => {
+    const [inWindow, late, next] = days("e", 3, 3)
+    const settledInput = (nextDays: string) =>
+      input({
+        entries: [inWindow, { ...late, tags: ["99-901-i01"] }, next],
+        invoices: [
+          sent("99-901-I01", 4, dayLine("DEV-DAY", "5")),
+          sent("99-901-I02", 14, dayLine("DEV-DAY", nextDays)),
+        ],
+      })
+
+    it("keeps an entry tagged with its number on it when a window settles it", () => {
+      const results = reconcileDecided(
+        settledInput("1"),
+        new Map([
+          [
+            "id-99-901-I01",
+            { kind: "window", from: "2025-03-01", to: "2025-03-03" },
+          ],
+        ])
+      )
+
+      expect(forNumber(results, "99-901-I01").entryIds).toEqual([
+        inWindow.id,
+        late.id,
+      ])
+      expect(forNumber(results, "99-901-I02").entryIds).toEqual([next.id])
+    })
+
+    it("gives an entry tagged with its number to no other invoice when skipped", () => {
+      const results = reconcileDecided(
+        settledInput("2"),
+        new Map([["id-99-901-I01", { kind: "skip", from: null, to: null }]])
+      )
+
+      expect(forNumber(results, "99-901-I01").entryIds).toEqual([])
+      expect(forNumber(results, "99-901-I02")).toMatchObject({
+        outcome: "matched",
+        entryIds: [inWindow.id, next.id],
+      })
+    })
+  })
 })

@@ -229,6 +229,33 @@ describe("applyReconcile", () => {
     expect(await applyReconcile()).toMatchObject({ recorded: 0, removed: 0 })
   })
 
+  it.each([
+    ["window", { kind: "window", from: "2026-03-02", to: "2026-03-03" }],
+    ["skip", { kind: "skip" }],
+  ] as const)(
+    "settles an invoice a %s decided whose entries are tagged with its number",
+    async (_, decision) => {
+      const { first } = await seedThree()
+      await db.insert(solidtimeTag).values({ id: id(6, 1), name: "99-901-I01" })
+      await db
+        .update(solidtimeTimeEntry)
+        .set({ raw: { tags: [id(6, 1)] } })
+        .where(eq(solidtimeTimeEntry.id, entry(9)))
+
+      await saveReconcileDecision(first, decision, directorId)
+
+      expect(await applyReconcile()).toMatchObject({ recorded: 0, removed: 0 })
+      const runs = await reconciledRuns()
+      const own = runs.find((r) => r.xeroInvoiceId === first)!
+      const others = runs.filter((r) => r.xeroInvoiceId !== first)
+      expect(await entriesOf(own.id)).toEqual(
+        decision.kind === "window" ? ids(2, 3, 9) : []
+      )
+      for (const r of others)
+        expect(await entriesOf(r.id)).not.toContain(entry(9))
+    }
+  )
+
   it("counts an entry that is not billable, and every Solidtime project under the code", async () => {
     await addDay(2, { billable: false })
     await addDay(3)

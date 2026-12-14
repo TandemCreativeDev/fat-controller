@@ -201,9 +201,22 @@ const inWindow = (pool: ReconcileEntry[], from: Date | null, to: Date) =>
 
 const upper = (s: string) => s.toUpperCase()
 
-/** Whether a tag on the entry names one of the invoices. */
-const taggedFor = (e: ReconcileEntry, numbers: ReadonlySet<string>) =>
-  (e.tags ?? []).some((t) => numbers.has(upper(t)))
+type NumberTag = (tag: string) => boolean
+
+/** Whether a tag on the entry names an invoice. */
+const taggedFor = (e: ReconcileEntry, isNumber: NumberTag) =>
+  (e.tags ?? []).some(isNumber)
+
+/** A tag naming one of the invoices. */
+function numberTag(input: ReconcileInput): NumberTag {
+  const numbers = new Set(input.invoices.map((i) => upper(i.number)))
+  return (t) => numbers.has(upper(t))
+}
+
+const ownNumber =
+  (inv: ReconcileInvoice): NumberTag =>
+  (t) =>
+    upper(t) === upper(inv.number)
 
 /**
  * The entries an invoice billed: those tagged with its number when any are,
@@ -213,17 +226,16 @@ const taggedFor = (e: ReconcileEntry, numbers: ReadonlySet<string>) =>
 function billedBy(
   inv: ReconcileInvoice,
   pool: ReconcileEntry[],
-  numbers: ReadonlySet<string>,
+  isNumber: NumberTag,
   from: Date | null,
   to: Date,
   m: Matcher
 ): ReconcileEntry[] {
-  const own = new Set([upper(inv.number)])
-  const tagged = pool.filter((e) => taggedFor(e, own))
+  const tagged = pool.filter((e) => taggedFor(e, ownNumber(inv)))
   if (tagged.length) return tagged
   const byDay = inv.lines.some(m.isDayRate)
   return inWindow(
-    pool.filter((e) => !taggedFor(e, numbers) && !(byDay && e.prepaid)),
+    pool.filter((e) => !taggedFor(e, isNumber) && !(byDay && e.prepaid)),
     from,
     to
   )
@@ -315,10 +327,12 @@ function reconcileOne(
  * those. Invoices that bill nothing are skipped and close no window; a flagged
  * invoice still closes its window but takes no entries.
  */
-export function reconcile(input: ReconcileInput): ReconcileResult[] {
+export function reconcile(
+  input: ReconcileInput,
+  isNumber: NumberTag = numberTag(input)
+): ReconcileResult[] {
   const m = matcher(input.project, input.catalogue)
   const pool = unassigned(input, input.ledgerEntryIds)
-  const numbers = new Set(input.invoices.map((i) => upper(i.number)))
   const results: ReconcileResult[] = []
   let previous: Date | null = null
   for (const inv of sortedBySent(input.invoices)) {
@@ -348,7 +362,7 @@ export function reconcile(input: ReconcileInput): ReconcileResult[] {
       reconcileOne(
         inv,
         previous,
-        billedBy(inv, pool, numbers, previous, sentTime(inv), m),
+        billedBy(inv, pool, isNumber, previous, sentTime(inv), m),
         input,
         m
       )
@@ -360,9 +374,10 @@ export function reconcile(input: ReconcileInput): ReconcileResult[] {
 
 /**
  * `reconcile` with a director's decisions, keyed by Xero invoice id. A skip or a
- * window takes the invoice out of the matching, so its time falls to the next
- * invoice unless a window claims it. A lump sum keeps the invoice's own window
- * whatever its figures say.
+ * window takes the invoice out of the matching, so its untagged time falls to
+ * the next invoice unless a window claims it; time tagged with its number stays
+ * on it (a window takes it) or on no invoice (a skip). A lump sum keeps the
+ * invoice's own window whatever its figures say.
  */
 export function reconcileDecided(
   input: ReconcileInput,
@@ -371,7 +386,7 @@ export function reconcileDecided(
   const assigned = new Set(input.ledgerEntryIds)
   const pool = unassigned(input, assigned)
   const sorted = sortedBySent(input.invoices)
-  const numbers = new Set(input.invoices.map((i) => upper(i.number)))
+  const isNumber = numberTag(input)
   const m = matcher(input.project, input.catalogue)
 
   const remaining: ReconcileInvoice[] = []
@@ -390,10 +405,11 @@ export function reconcileDecided(
       for (const e of pool)
         if (
           !assigned.has(e.id) &&
-          !taggedFor(e, numbers) &&
-          !(byDay && e.prepaid) &&
-          e.start >= windowFrom &&
-          e.start <= windowTo
+          (taggedFor(e, ownNumber(inv)) ||
+            (!taggedFor(e, isNumber) &&
+              !(byDay && e.prepaid) &&
+              e.start >= windowFrom &&
+              e.start <= windowTo))
         ) {
           taken.push(e)
           assigned.add(e.id)
@@ -420,7 +436,7 @@ export function reconcileDecided(
     ledgerEntryIds: assigned,
   }
   const restPool = unassigned(rest, assigned)
-  for (const res of reconcile(rest)) {
+  for (const res of reconcile(rest, isNumber)) {
     const d = decisions.get(res.invoiceId)
     if (d && res.outcome === "flagged")
       results.push({
@@ -430,7 +446,7 @@ export function reconcileDecided(
         entryIds: billedBy(
           sorted.find((i) => i.id === res.invoiceId)!,
           restPool,
-          numbers,
+          isNumber,
           res.windowFrom,
           res.windowTo,
           m
