@@ -165,7 +165,11 @@ describe("MCP parity with the app", () => {
         key: "bank_account_roles",
         value: { [operating]: "operating" },
       })
-      const raised = async (number: string, date: string) => {
+      const raised = async (
+        number: string,
+        date: string,
+        paidOn = addDays(today, -1)
+      ) => {
         const invoiceId = randomUUID()
         await db.insert(xeroInvoice).values({
           invoiceId,
@@ -184,7 +188,7 @@ describe("MCP parity with the app", () => {
           paymentId: randomUUID(),
           invoiceId,
           paymentType: "ACCRECPAYMENT",
-          date: addDays(today, -1),
+          date: paidOn,
           amount: "400.00",
           bankAccountId: operating,
           status: "AUTHORISED",
@@ -194,6 +198,8 @@ describe("MCP parity with the app", () => {
       }
       const byLedger = await raised("99-701-I01", addDays(today, -3))
       await raised("99-701-I02", addDays(today, -2))
+      // Paid in an earlier month, for the bank's cash history.
+      await raised("99-701-I00", addDays(today, -45), addDays(today, -40))
       const [run] = await db
         .insert(invoiceRun)
         .values({
@@ -306,16 +312,14 @@ describe("MCP parity with the app", () => {
     )
 
     it("is checked against real output, not empty lists", () => {
-      // The seed has no reserve withdrawals, earlier bank
-      // months, unmatched payments, costs or payroll; the typecheck and the
-      // live check cover these.
+      // The seed has no reserve withdrawals, unmatched payments, costs or
+      // payroll; the typecheck and the live check cover these.
       const emptyInSeed = new Set([
         "get_forecast runningCosts.recurring",
         "get_forecast runningCosts.recurring.charges",
         "get_forecast runningCosts.single",
         "get_forecast runningCosts.single.charges",
         "get_forecast reserveWithdrawals",
-        "get_forecast cashHistory",
         "get_forecast unlinkedPayments",
         "get_pnl costsByAccount",
         "get_staff_pay staff",
