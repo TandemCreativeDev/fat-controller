@@ -12,9 +12,18 @@ import {
 } from "vitest"
 
 import { db, pool } from "@/db"
-import { invoiceRun, project, solidtimeTimeEntry, syncLock } from "@/db/schema"
+import {
+  invoiceRun,
+  invoiceRunEntry,
+  project,
+  solidtimeTimeEntry,
+  syncCursor,
+  syncLock,
+  syncRun,
+} from "@/db/schema"
 import { env } from "@/env"
 import { addDays, londonDate } from "@/lib/forecast"
+import { previewInvoice } from "@/lib/invoice-store"
 import { resetThrottle } from "@/lib/xero/client"
 import {
   addProject,
@@ -297,6 +306,74 @@ describe("GET /api/cron/invoices: the calendar", () => {
 
     expect(body.date).toBe("2026-06-15")
     expect(outcome(body, "99-301")).toMatchObject({ outcome: "created" })
+  })
+
+  it("bills time logged earlier on the invoice date when the sync is current", async () => {
+    await clock("2026-12-14T18:30:00Z")
+    const { projectId, entryId } = await addProject({
+      code: "99-302",
+      name: "Same day",
+      anchor: "2026-12-14",
+      entryStart: new Date("2026-12-14T09:00:00Z"),
+    })
+
+    const { body } = await run()
+
+    expect(outcome(body, "99-302")).toMatchObject({ outcome: "created" })
+    const [created] = await db
+      .select()
+      .from(invoiceRun)
+      .where(eq(invoiceRun.projectId, projectId))
+    expect(created.cutoffAt).toEqual(new Date("2026-12-14T18:30:00Z"))
+    expect(
+      await db
+        .select({ entryId: invoiceRunEntry.timeEntryId })
+        .from(invoiceRunEntry)
+        .where(eq(invoiceRunEntry.runId, created.id))
+    ).toEqual([{ entryId }])
+  })
+
+  it("bills only up to the last complete sync, leaving later time for the next invoice", async () => {
+    await clock("2026-12-14T18:30:00Z")
+    const morning = new Date("2026-12-14T05:00:00Z")
+    await db.update(syncCursor).set({ lastCompletedAt: morning })
+    await db.update(syncRun).set({ finishedAt: morning })
+    const { projectId, entryId } = await addProject({
+      code: "99-505",
+      name: "Morning",
+      anchor: "2026-12-14",
+      entryStart: new Date("2026-12-13T09:00:00Z"),
+    })
+    const [entry] = await db
+      .select()
+      .from(solidtimeTimeEntry)
+      .where(eq(solidtimeTimeEntry.id, entryId))
+    const laterId = randomUUID()
+    await db.insert(solidtimeTimeEntry).values({
+      ...entry,
+      id: laterId,
+      start: new Date("2026-12-14T09:00:00Z"),
+      end: new Date("2026-12-14T12:00:00Z"),
+      durationSeconds: 3 * 3600,
+    })
+
+    const { body } = await run()
+
+    expect(outcome(body, "99-505")).toMatchObject({ outcome: "created" })
+    const [created] = await db
+      .select()
+      .from(invoiceRun)
+      .where(eq(invoiceRun.projectId, projectId))
+    expect(created.cutoffAt).toEqual(morning)
+    expect(
+      await db
+        .select({ entryId: invoiceRunEntry.timeEntryId })
+        .from(invoiceRunEntry)
+        .where(eq(invoiceRunEntry.runId, created.id))
+    ).toEqual([{ entryId }])
+    const next = await previewInvoice(projectId, new Date())
+    expect(next.entries.map((e) => e.id)).toEqual([laterId])
+    expect(next.warnings.map((w) => w.kind)).not.toContain("logged_late")
   })
 
   it("is not yet the invoice date at 22:30 UTC the day before", async () => {
