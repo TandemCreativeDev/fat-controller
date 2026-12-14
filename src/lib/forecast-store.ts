@@ -455,8 +455,9 @@ export async function loadForecastInput(
     lastXeroSync: cursor[0]?.at ? londonDate(cursor[0].at) : null,
     projects: projects.map((p) => ({
       ...p,
+      // Prepaid time earns nothing more, so it counts as cost only.
       solidtimeProjectIds: projectMaps
-        .filter((m) => m.projectId === p.id)
+        .filter((m) => m.projectId === p.id && !m.prepaid)
         .map((m) => m.solidtimeProjectId),
     })),
     people: people.map((p) => ({

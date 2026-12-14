@@ -128,6 +128,8 @@ export const projectSolidtime = pgTable("project_solidtime", {
   projectId: uuid("project_id")
     .notNull()
     .references(() => project.id, { onDelete: "cascade" }),
+  /** Already paid for: day-rate invoices, drafts and forecast revenue skip its time. */
+  prepaid: boolean("prepaid").notNull().default(false),
 })
 
 export const person = pgTable("person", {

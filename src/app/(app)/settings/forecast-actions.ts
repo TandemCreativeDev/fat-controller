@@ -145,6 +145,7 @@ const projectForm = z
     code: optionalText,
     xeroContactId: optionalUuid,
     solidtimeProjectIds: z.array(z.uuid()),
+    prepaidSolidtimeProjectIds: z.array(z.uuid()),
     chargeRateGbp: optionalMoney,
     invoiceAnchorDate: optionalDate,
     invoiceIntervalDays: z.coerce.number().int().min(1).default(14),
@@ -217,9 +218,11 @@ export async function saveProject(
   const parsed = projectForm.safeParse({
     ...form(data),
     solidtimeProjectIds: data.getAll("solidtimeProjectIds"),
+    prepaidSolidtimeProjectIds: data.getAll("prepaidSolidtimeProjectIds"),
   })
   if (!parsed.success) return { ok: false, message: firstError(parsed.error) }
-  const { id, solidtimeProjectIds, ...v } = parsed.data
+  const { id, solidtimeProjectIds, prepaidSolidtimeProjectIds, ...v } =
+    parsed.data
   const row = {
     ...v,
     code: v.kind === "internal" ? null : v.code,
@@ -254,6 +257,7 @@ export async function saveProject(
           solidtimeProjectIds.map((solidtimeProjectId) => ({
             projectId,
             solidtimeProjectId,
+            prepaid: prepaidSolidtimeProjectIds.includes(solidtimeProjectId),
           }))
         )
     })

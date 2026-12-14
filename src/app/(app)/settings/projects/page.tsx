@@ -27,6 +27,7 @@ type SolidtimeOption = Option & { usedBy: string | null }
 function ProjectForm({
   row,
   mapped,
+  prepaid,
   contacts,
   items,
   unsold,
@@ -34,6 +35,7 @@ function ProjectForm({
 }: {
   row?: Project
   mapped: string[]
+  prepaid: string[]
   contacts: Option[]
   items: Option[]
   /** Codes of synced Xero items that are not sold, so not offered. */
@@ -191,28 +193,38 @@ function ProjectForm({
         </FormSection>
         <FormSection
           title={`Solidtime projects (${mapped.length} linked)`}
-          hint="Linked ones are listed first. A Solidtime project can only belong to one project."
+          hint="Linked ones are listed first. A Solidtime project can only belong to one project. Prepaid time is already paid for: it counts towards fixed-fee invoices, never towards day-rate ones or the forecast."
         >
           <div className="grid max-h-56 gap-1 overflow-y-auto sm:grid-cols-2">
             {ordered.map((o) => (
-              <label
-                key={o.value}
-                className="flex items-center gap-2 text-sm has-disabled:text-muted-foreground"
-              >
-                <input
-                  type="checkbox"
-                  name="solidtimeProjectIds"
-                  value={o.value}
-                  defaultChecked={mapped.includes(o.value)}
-                  disabled={Boolean(o.usedBy) && !mapped.includes(o.value)}
-                />
-                <span className="truncate">
-                  {o.label}
-                  {o.usedBy && !mapped.includes(o.value)
-                    ? ` (on ${o.usedBy})`
-                    : ""}
-                </span>
-              </label>
+              <div key={o.value} className="flex items-center gap-2 text-sm">
+                <label className="flex min-w-0 items-center gap-2 has-disabled:text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    name="solidtimeProjectIds"
+                    value={o.value}
+                    defaultChecked={mapped.includes(o.value)}
+                    disabled={Boolean(o.usedBy) && !mapped.includes(o.value)}
+                  />
+                  <span className="truncate">
+                    {o.label}
+                    {o.usedBy && !mapped.includes(o.value)
+                      ? ` (on ${o.usedBy})`
+                      : ""}
+                  </span>
+                </label>
+                {mapped.includes(o.value) && (
+                  <label className="ml-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      name="prepaidSolidtimeProjectIds"
+                      value={o.value}
+                      defaultChecked={prepaid.includes(o.value)}
+                    />
+                    Prepaid
+                  </label>
+                )}
+              </div>
             ))}
           </div>
         </FormSection>
@@ -317,6 +329,9 @@ export default async function ProjectsPage({
         projects.find((p) => p.id === firstId))
   const selected = row?.id ?? "new"
   const mapped = row ? linkedTo(row) : []
+  const prepaid = maps
+    .filter((m) => m.projectId === row?.id && m.prepaid)
+    .map((m) => m.solidtimeProjectId)
   const solidtimeOptions = solidtime.map((p) => ({
     value: p.id,
     label: p.isArchived ? `${p.name} (archived)` : p.name,
@@ -350,6 +365,7 @@ export default async function ProjectsPage({
               key={selected}
               row={row}
               mapped={mapped}
+              prepaid={prepaid}
               contacts={contactOptions}
               items={itemOptions}
               unsold={items.filter((i) => !i.isSold).map((i) => i.code)}
