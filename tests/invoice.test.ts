@@ -814,6 +814,23 @@ describe("the forecast's next invoice", () => {
       .update(solidtimeTimeEntry)
       .set({ raw: { tags: [id(9, 1)] } })
       .where(eq(solidtimeTimeEntry.id, tagged))
+    // Tagged for the next number: billed whenever logged, prepaid or not.
+    await db.insert(projectSolidtime).values({
+      solidtimeProjectId: ST_OTHER_PROJECT,
+      projectId,
+      prepaid: true,
+    })
+    await db.insert(solidtimeTag).values({ id: id(9, 2), name: "99-901-I02" })
+    for (const o of [
+      { start: "2025-12-30T09:00:00Z" },
+      { start: "2026-03-12T09:00:00Z", projectId: ST_OTHER_PROJECT },
+    ]) {
+      const next = await addEntry({ ...o, seconds: 3.75 * HOUR })
+      await db
+        .update(solidtimeTimeEntry)
+        .set({ raw: { tags: [id(9, 2)] } })
+        .where(eq(solidtimeTimeEntry.id, next))
+    }
     await addEntry({ start: "2026-03-15T09:00:00Z", seconds: 7.5 * HOUR })
     await addEntry({ start: "2026-03-16T09:00:00Z", seconds: 3.75 * HOUR })
     await addEntry({ start: "2026-03-17T09:00:00Z", running: true })
@@ -841,7 +858,7 @@ describe("the forecast's next invoice", () => {
       (i) => i.projectId === projectId && i.status === "forecast"
     )
 
-    expect(preview.totalDays).toBe("2.0000")
+    expect(preview.totalDays).toBe("3.0000")
     expect(preview.carriedOver).toBe(1)
     expect(next).toMatchObject({
       status: "forecast",

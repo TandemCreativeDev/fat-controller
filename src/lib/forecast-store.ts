@@ -61,7 +61,7 @@ import {
 } from "@/lib/forecast"
 import type { ForecastPackInput } from "@/lib/forecast-pack"
 import { numberPrefix } from "@/lib/invoice"
-import { taggedForANumber } from "@/lib/invoice-store"
+import { nextNumberTaggedEntryIds, taggedForANumber } from "@/lib/invoice-store"
 import { reconcileReport } from "@/lib/reconcile-store"
 import { getSettings } from "@/lib/settings-store"
 import type { Settings } from "@/lib/settings"
@@ -323,6 +323,7 @@ export async function loadForecastInput(
     cursor,
     reconcile,
     numberTagged,
+    taggedNext,
   ] = await Promise.all([
     db.select().from(project),
     db.select().from(projectSolidtime),
@@ -418,6 +419,7 @@ export async function loadForecastInput(
           taggedForANumber(sql`${project.code} || ${numberPrefix("")}`)
         )
       ),
+    nextNumberTaggedEntryIds(),
   ])
 
   const roles = rolesOf(settings)
@@ -542,6 +544,7 @@ export async function loadForecastInput(
         .map((d) => d.timeEntryId),
     ],
     numberTaggedEntryIds: numberTagged.map((e) => e.id),
+    nextNumberTaggedEntryIds: taggedNext,
     flaggedSentAt: Object.fromEntries(
       reconcile.flatMap((p) => {
         const sent = p.rows

@@ -183,6 +183,59 @@ const ledgerNumbers = (projectId: string) =>
       )
     )
 
+/** The sales invoice numbers under the prefix that Xero holds, with their status. */
+const xeroNumbersUnder = (prefix: string) =>
+  db
+    .select({ number: xeroInvoice.invoiceNumber, status: xeroInvoice.status })
+    .from(xeroInvoice)
+    .where(
+      and(
+        eq(xeroInvoice.type, "ACCREC"),
+        sql`starts_with(upper(${xeroInvoice.invoiceNumber}), ${prefix.toUpperCase()})`
+      )
+    )
+
+/** Whether the entry carries a tag naming the invoice number. */
+const taggedWith = (number: string) =>
+  sql`exists (select 1 from ${solidtimeTag} t where upper(t.name) = ${number.toUpperCase()} and ${solidtimeTimeEntry.raw}->'tags' ? t.id::text)`
+
+/**
+ * Per project, the entries on any Solidtime project mapped to it, prepaid ones
+ * included, tagged with the number its next invoice will take: the preview
+ * bills them whenever they were logged.
+ */
+export async function nextNumberTaggedEntryIds(): Promise<
+  Record<string, string[]>
+> {
+  const [projects, maps] = await Promise.all([
+    db
+      .select({ id: project.id, code: project.code })
+      .from(project)
+      .where(isNotNull(project.code)),
+    db.select().from(projectSolidtime),
+  ])
+  const out: Record<string, string[]> = {}
+  for (const p of projects) {
+    const mapped = maps
+      .filter((m) => m.projectId === p.id)
+      .map((m) => m.solidtimeProjectId)
+    if (mapped.length === 0) continue
+    const [xero, ledger] = await Promise.all([
+      xeroNumbersUnder(numberPrefix(p.code!)),
+      ledgerNumbers(p.id),
+    ])
+    const next = nextInvoiceNumber(p.code!, [...xero, ...ledger])
+    const rows = await db
+      .select({ id: solidtimeTimeEntry.id })
+      .from(solidtimeTimeEntry)
+      .where(
+        and(inArray(solidtimeTimeEntry.projectId, mapped), taggedWith(next))
+      )
+    if (rows.length) out[p.id] = rows.map((r) => r.id)
+  }
+  return out
+}
+
 /** The distinct item codes on the latest live sales invoice under the prefix that bills an item. */
 async function latestInvoiceItems(prefix: string): Promise<string[]> {
   const [latest] = await db
@@ -304,20 +357,7 @@ export async function previewInvoice(
     reconcileReport(projectId).then((r) =>
       r.flatMap((p) => p.rows).filter((row) => !row.recorded)
     ),
-    prefix
-      ? db
-          .select({
-            number: xeroInvoice.invoiceNumber,
-            status: xeroInvoice.status,
-          })
-          .from(xeroInvoice)
-          .where(
-            and(
-              eq(xeroInvoice.type, "ACCREC"),
-              sql`starts_with(upper(${xeroInvoice.invoiceNumber}), ${prefix.toUpperCase()})`
-            )
-          )
-      : Promise.resolve([]),
+    prefix ? xeroNumbersUnder(prefix) : Promise.resolve([]),
     ledgerNumbers(projectId),
     lastCompleteSync(),
   ])
@@ -347,9 +387,7 @@ export async function previewInvoice(
   const existing = [...xeroNumbers, ...runNumbers]
   const invoiceNumber = code ? nextInvoiceNumber(code, existing) : null
   // An entry tagged with the number this invoice will take goes on it, whenever it was logged.
-  const taggedForThis = invoiceNumber
-    ? sql`exists (select 1 from ${solidtimeTag} t where upper(t.name) = ${invoiceNumber.toUpperCase()} and ${solidtimeTimeEntry.raw}->'tags' ? t.id::text)`
-    : sql`false`
+  const taggedForThis = invoiceNumber ? taggedWith(invoiceNumber) : sql`false`
   // Time logged after an invoice passed goes on the next one, back to the
   // forecast start. Up to a flagged invoice, and up to the last past invoice
   // the reconcile recorded before the app's first run, is history an invoice
