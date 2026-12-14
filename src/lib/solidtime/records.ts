@@ -46,6 +46,12 @@ export const projectPageSchema = z.object({
   meta: lastPage,
 })
 
+export const tagSchema = z.looseObject({ id: z.string(), name: z.string() })
+export const tagPageSchema = z.object({
+  data: z.array(tagSchema),
+  meta: lastPage,
+})
+
 export const apiTokensSchema = z.object({
   data: z.array(
     z.looseObject({
