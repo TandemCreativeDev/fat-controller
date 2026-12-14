@@ -408,6 +408,33 @@ describe("previewInvoice: prepaid time and tags", () => {
     expect(run.xeroInvoiceId).toBe(pastInvoice)
     expect((await runRows()).map((r) => r.timeEntryId)).toEqual([matched])
   })
+
+  it("rebuilds a past invoice's run once an entry on it is tagged for the next number, so the draft bills it", async () => {
+    const matched = await addEntry({
+      start: "2026-03-12T09:00:00Z",
+      seconds: 7.5 * HOUR,
+    })
+    const retagged = await addEntry({
+      start: "2026-03-13T09:00:00Z",
+      seconds: HOUR / 4,
+    })
+    await addXeroInvoice("99-901-I01", "2026-03-14", randomUUID(), "1")
+    await applyReconcileLocked()
+    expect((await runRows()).map((r) => r.timeEntryId).sort()).toEqual(
+      [matched, retagged].sort()
+    )
+    await db.insert(solidtimeTag).values({ id: id(8, 1), name: "99-901-I02" })
+    await db
+      .update(solidtimeTimeEntry)
+      .set({ raw: { tags: [id(8, 1)] } })
+      .where(eq(solidtimeTimeEntry.id, retagged))
+
+    expect(await applyReconcileLocked()).toEqual({ recorded: 1, removed: 1 })
+
+    expect((await runRows()).map((r) => r.timeEntryId)).toEqual([matched])
+    expect((await fresh()).entries.map((e) => e.id)).toEqual([retagged])
+    expect(await applyReconcileLocked()).toEqual({ recorded: 0, removed: 0 })
+  })
 })
 
 describe("previewInvoice: the window", () => {

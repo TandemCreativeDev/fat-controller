@@ -21,6 +21,7 @@ import { numberPrefix } from "@/lib/invoice"
 import {
   billsTime,
   decisionSchema,
+  numberTag,
   reconcileDecided,
   type Decision,
   type ReconcileEntry,
@@ -70,7 +71,7 @@ type Loaded = {
     createdAt: Date
     entryIds: Set<string>
   }[]
-  /** Entries tagged with the number of one of the code's invoices: that number, upper case. */
+  /** Entries tagged with an invoice number of the code, raised or not: that number, upper case. */
   taggedTo: Map<string, string>
   /** Time entries each matched or resolved, unrecorded invoice wants, held by another run: the number of that run. */
   heldBy: Map<string, string>
@@ -222,8 +223,9 @@ async function loadProject(
       lines: [],
     })),
   ]
-  const numbers = new Set(
-    invoices.flatMap((i) => (i.number ? [i.number.toUpperCase()] : []))
+  const isNumber = numberTag(
+    invoices.flatMap((i) => (i.number ? [i.number] : [])),
+    numberPrefix(proj.code)
   )
   const entries: ReconcileEntry[] = entryRows
     .filter((e) => e.seconds > 0)
@@ -338,9 +340,7 @@ async function loadProject(
     entries: new Map(entries.map((e) => [e.id, e.seconds!])),
     taggedTo: new Map(
       entries.flatMap((e) => {
-        const number = (e.tags ?? [])
-          .map((t) => t.toUpperCase())
-          .find((t) => numbers.has(t))
+        const number = (e.tags ?? []).find(isNumber)?.toUpperCase()
         return number ? [[e.id, number] as const] : []
       })
     ),
