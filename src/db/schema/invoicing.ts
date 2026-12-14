@@ -3,6 +3,7 @@ import {
   boolean,
   check,
   date,
+  index,
   integer,
   numeric,
   pgEnum,
@@ -11,6 +12,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core"
 
@@ -75,11 +77,19 @@ export const invoiceRun = pgTable(
     createdAt: tstz("created_at").notNull().defaultNow(),
   },
   (t) => [
-    unique("invoice_run_xero_invoice_number_key").on(t.xeroInvoiceNumber),
+    unique("invoice_run_xero_invoice_id_key").on(t.xeroInvoiceId),
+    uniqueIndex("invoice_run_xero_invoice_number_upper_key").on(
+      sql`upper(${t.xeroInvoiceNumber})`
+    ),
+    index("invoice_run_project_cutoff_at_idx").on(t.projectId, t.cutoffAt),
     check("invoice_run_window_order", sql`${t.windowFrom} < ${t.windowTo}`),
     check(
       "invoice_run_created_has_invoice",
       sql`${t.status} not in ('created', 'tagged') or ${t.xeroInvoiceId} is not null`
+    ),
+    check(
+      "invoice_run_created_has_number",
+      sql`${t.status} not in ('created', 'tagged') or ${t.xeroInvoiceNumber} is not null`
     ),
     check(
       "invoice_run_tag_pair",
@@ -132,7 +142,10 @@ export const invoiceRunDeferredEntry = pgTable(
     userId: uuid("user_id").notNull(),
     startedAt: tstz("started_at").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.runId, t.timeEntryId] })]
+  (t) => [
+    primaryKey({ columns: [t.runId, t.timeEntryId] }),
+    index("invoice_run_deferred_entry_time_entry_id_idx").on(t.timeEntryId),
+  ]
 )
 
 /**
@@ -150,8 +163,12 @@ export const invoiceRunReleasedEntry = pgTable(
     timeEntryId: uuid("time_entry_id").notNull(),
     untag: boolean("untag").notNull(),
     untagError: text("untag_error"),
+    releasedAt: tstz("released_at").notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.runId, t.timeEntryId] })]
+  (t) => [
+    primaryKey({ columns: [t.runId, t.timeEntryId] }),
+    index("invoice_run_released_entry_time_entry_id_idx").on(t.timeEntryId),
+  ]
 )
 
 export const reconcileDecisionKind = pgEnum("reconcile_decision_kind", [
