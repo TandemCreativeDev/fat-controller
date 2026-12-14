@@ -186,13 +186,16 @@ const projectForm = z
   })
 
 /** A message when the item is unknown or priced differently from the day rate. */
+/** `kept` is the project's saved code left as it was, which may have left the items cache since. */
 async function itemPriceMismatch(
   code: string | null,
-  chargeRateGbp: string | null
+  chargeRateGbp: string | null,
+  kept: boolean
 ): Promise<string | null> {
   if (!code) return null
   const [item] = await db.select().from(xeroItem).where(eq(xeroItem.code, code))
-  if (!item) return `Item ${code} is not in the synced Xero items.`
+  if (!item)
+    return kept ? null : `Item ${code} is not in the synced Xero items.`
   if (!chargeRateGbp) return null
   if (
     item.salesUnitPrice !== null &&
@@ -224,7 +227,17 @@ export async function saveProject(
     maxDaysPerInvoice: v.kind === "internal" ? null : v.maxDaysPerInvoice,
     xeroItemCode: v.kind === "internal" ? null : v.xeroItemCode,
   }
-  const mismatch = await itemPriceMismatch(row.xeroItemCode, row.chargeRateGbp)
+  const [saved] = id
+    ? await db
+        .select({ code: project.xeroItemCode })
+        .from(project)
+        .where(eq(project.id, id))
+    : []
+  const mismatch = await itemPriceMismatch(
+    row.xeroItemCode,
+    row.chargeRateGbp,
+    saved?.code === row.xeroItemCode
+  )
   if (mismatch) return { ok: false, message: mismatch }
   try {
     await db.transaction(async (tx) => {
