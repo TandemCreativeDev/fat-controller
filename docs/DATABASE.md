@@ -8,16 +8,16 @@ One Postgres database: Docker Postgres 17 locally, Neon in production, both reac
 
 The schema falls into these areas, one file each under `src/db/schema`:
 
-| File                                                  | Holds                                                                                         |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `app.ts`                                              | `settings`: app-wide key/value settings.                                                      |
-| `auth.ts`                                             | Better Auth's `user`, `session`, `account`, `verification` and `rate_limit`.                  |
-| `oauth.ts`                                            | The MCP analyst's OAuth server (clients, tokens, consents) and `mcp_call`, its call log.      |
-| `xero.ts`                                             | The Xero connection, the sync's run, lock and cursors, and the raw Xero caches (`xero_*`).    |
-| `pnl.ts`                                              | `account_group` (how each Xero account is grouped), `xero_pnl_line` and the monthly P&L view. |
-| `ledger.ts`, `clients.ts`, `reporting.ts`, `staff.ts` | SQL views over the Xero caches that the dashboards read.                                      |
+| File                                                  | Holds                                                                                                                                  |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `app.ts`                                              | `settings`: app-wide key/value settings.                                                                                               |
+| `auth.ts`                                             | Better Auth's `user`, `session`, `account`, `verification` and `rate_limit`.                                                           |
+| `oauth.ts`                                            | The MCP analyst's OAuth server (clients, tokens, consents) and `mcp_call`, its call log.                                               |
+| `xero.ts`                                             | The Xero connection, the sync's run, lock and cursors, and the raw Xero caches (`xero_*`).                                             |
+| `pnl.ts`                                              | `account_group` (how each Xero account is grouped), `xero_pnl_line` and the monthly P&L view.                                          |
+| `ledger.ts`, `clients.ts`, `reporting.ts`, `staff.ts` | SQL views over the Xero caches that the dashboards read.                                                                               |
 | `forecast.ts`                                         | The Solidtime caches (`solidtime_*`, `solidtime_tag` among them), projects, people, pay rates and the forecast's inputs and snapshots. |
-| `invoicing.ts`                                        | The invoice ledger: which time each invoice run billed (section 3a).                          |
+| `invoicing.ts`                                        | The invoice ledger: which time each invoice run billed (section 3a).                                                                   |
 
 ---
 
