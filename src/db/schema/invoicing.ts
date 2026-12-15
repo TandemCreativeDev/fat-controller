@@ -129,7 +129,10 @@ export const invoiceRunDeferredEntry = pgTable(
     userId: uuid("user_id").notNull(),
     startedAt: tstz("started_at").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.runId, t.timeEntryId] })]
+  (t) => [
+    primaryKey({ columns: [t.runId, t.timeEntryId] }),
+    index("invoice_run_deferred_entry_time_entry_id_idx").on(t.timeEntryId),
+  ]
 )
 
 export const reconcileDecisionKind = pgEnum("reconcile_decision_kind", [
