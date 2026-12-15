@@ -67,7 +67,6 @@ export function respond(input: string | URL, init?: RequestInit) {
           {
             InvoiceID: randomUUID(),
             InvoiceNumber: body.InvoiceNumber,
-            Reference: body.Reference,
             Status: "DRAFT",
           },
         ],
