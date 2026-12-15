@@ -8,6 +8,7 @@ import {
   invoiceRun,
   invoiceRunDeferredEntry,
   invoiceRunEntry,
+  invoiceRunReleasedEntry,
   project,
   user,
   xeroItem,
@@ -46,7 +47,7 @@ const entry = (
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate invoice_run, invoice_run_entry, invoice_run_deferred_entry, project, xero_item, "user" restart identity cascade`
+    sql`truncate invoice_run, invoice_run_entry, invoice_run_deferred_entry, invoice_run_released_entry, project, xero_item, "user" restart identity cascade`
   )
   const [p] = await db
     .insert(project)
@@ -154,6 +155,16 @@ describe("invoice ledger constraints", () => {
     await expect(
       db.insert(invoiceRun).values(run({ status: "failed" }))
     ).resolves.toBeDefined()
+  })
+
+  it("stamps when a released entry was released", async () => {
+    const r = run()
+    await db.insert(invoiceRun).values(r)
+    const [row] = await db
+      .insert(invoiceRunReleasedEntry)
+      .values({ runId: r.id, timeEntryId: randomUUID(), untag: false })
+      .returning({ releasedAt: invoiceRunReleasedEntry.releasedAt })
+    expect(Math.abs(row.releasedAt.getTime() - Date.now())).toBeLessThan(60_000)
   })
 
   it("defers a running entry once per run", async () => {
