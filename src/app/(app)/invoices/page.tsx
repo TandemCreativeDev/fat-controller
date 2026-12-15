@@ -71,6 +71,14 @@ function ProjectCard({ item }: { item: InvoicingProject }) {
           </p>
         </header>
 
+        {item.missed && (
+          <Alert variant="destructive">
+            <AlertTitle>
+              Due {formatDay(item.missed.invoiceDate)}, not created
+            </AlertTitle>
+            <AlertDescription>{item.missed.reason}</AlertDescription>
+          </Alert>
+        )}
         {blocked && (
           <Alert variant="destructive">
             <AlertTitle>Cannot create an invoice yet</AlertTitle>

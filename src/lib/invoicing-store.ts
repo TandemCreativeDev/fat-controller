@@ -1,9 +1,10 @@
 import "server-only"
 
-import { and, desc, eq, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm"
 
 import { db } from "@/db"
 import {
+  invoiceCronMiss,
   invoiceRun,
   invoiceRunDeferredEntry,
   project,
@@ -12,6 +13,7 @@ import {
 import { londonDate } from "@/lib/forecast"
 import { previewInvoice, type InvoicePreview } from "@/lib/invoice-store"
 import { nextInvoiceDate } from "@/lib/invoice-schedule"
+import { londonMidnight } from "@/lib/solidtime/records"
 import type { DecisionKind, Outcome, Pattern } from "@/lib/reconcile"
 import { reconcileReport, type ReconcileRow } from "@/lib/reconcile-store"
 
@@ -20,6 +22,8 @@ const RUN_LIMIT = 50
 export type InvoicingProject = {
   projectId: string
   nextInvoiceDate: string | null
+  /** The latest invoice date the cron did not create, until a run is made after it. */
+  missed: { invoiceDate: string; reason: string } | null
   /** The invoice for the project if created now, without the entry ids. */
   preview: Omit<InvoicePreview, "entries"> & { entryCount: number }
   /** What the page's create button signs: the window it previewed. */
@@ -139,6 +143,39 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
     reconcileReport(),
   ])
 
+  const [misses, madeRuns] = await Promise.all([
+    db
+      .select({
+        projectId: invoiceCronMiss.projectId,
+        invoiceDate: invoiceCronMiss.invoiceDate,
+        reason: invoiceCronMiss.reason,
+      })
+      .from(invoiceCronMiss)
+      .orderBy(desc(invoiceCronMiss.invoiceDate)),
+    db
+      .select({
+        projectId: invoiceRun.projectId,
+        createdAt: invoiceRun.createdAt,
+      })
+      .from(invoiceRun)
+      .where(
+        and(
+          ne(invoiceRun.source, "reconciled"),
+          inArray(invoiceRun.status, ["pending", "created", "tagged"])
+        )
+      ),
+  ])
+  const missedBy = (projectId: string) => {
+    const miss = misses.find((m) => m.projectId === projectId)
+    if (!miss) return null
+    const from = londonMidnight(miss.invoiceDate)
+    return madeRuns.some(
+      (r) => r.projectId === projectId && r.createdAt >= from
+    )
+      ? null
+      : { invoiceDate: miss.invoiceDate, reason: miss.reason }
+  }
+
   const timers = runs.length
     ? await db
         .select({
@@ -166,6 +203,7 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
       return {
         projectId: p.id,
         nextInvoiceDate: nextInvoiceDate(p, today),
+        missed: missedBy(p.id),
         preview: { ...preview, entryCount: entries.length },
         until: now.toISOString(),
       }

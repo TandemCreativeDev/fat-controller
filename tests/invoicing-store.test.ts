@@ -5,6 +5,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { db, pool } from "@/db"
 import {
+  invoiceCronMiss,
   invoiceRun,
   invoiceRunDeferredEntry,
   invoiceRunEntry,
@@ -97,5 +98,72 @@ describe("getInvoicing runs", () => {
     expect(runs[0].runningTimers).toEqual([
       { name: "Alice Example", since: "2026-03-03T09:00:00.000Z" },
     ])
+  })
+})
+
+describe("getInvoicing missed invoice dates", () => {
+  let projectId: string
+  let runId: string
+  const today = londonDate(new Date())
+  const missed = async () =>
+    (await getInvoicing()).projects.find((p) => p.projectId === projectId)!
+      .missed
+
+  beforeEach(async () => {
+    vi.stubGlobal("fetch", vi.fn())
+    const now = new Date()
+    await seedBase(now)
+    ;({ projectId } = await addProject({
+      code: "99-702",
+      name: "Missed example",
+      anchor: today,
+      entryStart: new Date(`${addDays(today, -1)}T09:00:00Z`),
+    }))
+    runId = randomUUID()
+    await db.insert(invoiceRun).values({
+      id: runId,
+      projectId,
+      windowFrom: new Date(0),
+      windowTo: now,
+      cutoffAt: now,
+      status: "created",
+      source: "manual",
+      xeroInvoiceId: randomUUID(),
+      xeroInvoiceNumber: "99-702-I01",
+      totalGbp: "400.00",
+    })
+    await db.insert(invoiceCronMiss).values({
+      projectId,
+      invoiceDate: today,
+      outcome: "skipped",
+      reason: "The project has no Xero contact.",
+    })
+  })
+
+  it("says why the cron did not create a due invoice", async () => {
+    await db.delete(invoiceRun).where(eq(invoiceRun.id, runId))
+
+    expect(await missed()).toEqual({
+      invoiceDate: today,
+      reason: "The project has no Xero contact.",
+    })
+  })
+
+  it("stops once a run is made on or after the date", async () => {
+    expect(await missed()).toBeNull()
+  })
+
+  it("is not settled by a failed or reconciled run", async () => {
+    await db
+      .update(invoiceRun)
+      .set({ status: "failed" })
+      .where(eq(invoiceRun.id, runId))
+    expect(await missed()).not.toBeNull()
+
+    await db
+      .update(invoiceRun)
+      .set({ status: "created", source: "reconciled" })
+      .where(eq(invoiceRun.id, runId))
+    expect(await missed()).not.toBeNull()
   })
 })
