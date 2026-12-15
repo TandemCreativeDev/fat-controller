@@ -58,7 +58,7 @@ The app bills a project's tracked Solidtime time as a draft Xero invoice. Each a
 | `created_by`               | `text`                                           | FK `user.id`, `ON DELETE SET NULL`: the run outlives the director who started it. Null for a scheduled run.                                                                                                                                       |
 | `created_at`               | `timestamptz` not null, default now              |                                                                                                                                                                                                                                                   |
 
-Indexes on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice_run (project_id, cutoff_at)` (the since-last-invoice lookup), and `invoice_run_deferred_entry_time_entry_id_idx` on `time_entry_id` (the preview's `exists()` check; the primary key leads with `run_id`).
+Indexes on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice_run (project_id, cutoff_at)` (the since-last-invoice lookup), and `invoice_run_deferred_entry_time_entry_id_idx` and `invoice_run_released_entry_time_entry_id_idx` on `time_entry_id` (the preview's `exists()` checks; the primary keys lead with `run_id`).
 
 **`invoice_run_entry`**: a time entry a run billed. A failed run keeps no entries, so its time can be billed again.
 
@@ -91,12 +91,13 @@ Indexes on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice
 
 **`invoice_run_released_entry`**: a time entry a released run had billed. The release moves the run's `invoice_run_entry` rows here, so the time can be billed again, and keeps them to take the run's Solidtime tag off.
 
-| Column          | Type               | Notes                                                                                                                                                                                                                |
-| --------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_id`        | `uuid` not null    | FK `invoice_run.id`, `ON DELETE CASCADE`. PK with `time_entry_id`.                                                                                                                                                   |
-| `time_entry_id` | `uuid` not null    | The Solidtime time entry. No FK (see 4a).                                                                                                                                                                            |
-| `untag`         | `boolean` not null | The run's tag is still to come off the entry. Set when the entry was tagged; cleared once Solidtime confirms, once the tag is gone from Solidtime, or when a live run has billed the entry again under the same tag. |
-| `untag_error`   | `text`             | Why the last untag failed, or a note that the tag no longer exists in Solidtime.                                                                                                                                     |
+| Column          | Type                                | Notes                                                                                                                                                                                                                |
+| --------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`        | `uuid` not null                     | FK `invoice_run.id`, `ON DELETE CASCADE`. PK with `time_entry_id`.                                                                                                                                                   |
+| `time_entry_id` | `uuid` not null                     | The Solidtime time entry. No FK (see 4a).                                                                                                                                                                            |
+| `untag`         | `boolean` not null                  | The run's tag is still to come off the entry. Set when the entry was tagged; cleared once Solidtime confirms, once the tag is gone from Solidtime, or when a live run has billed the entry again under the same tag. |
+| `untag_error`   | `text`                              | Why the last untag failed, or a note that the tag no longer exists in Solidtime.                                                                                                                                     |
+| `released_at`   | `timestamptz` not null, default now | When the entry was released.                                                                                                                                                                                         |
 
 **`reconcile_decision`**: a director's answer for a past Xero invoice the reconcile could not match. One per invoice.
 
