@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "7a1027f4-e700-4fad-be72-b0ca65405696",
+  "id": "64e84bfd-b225-4125-bbf0-e6fd8b101c99",
   "prevIds": [
-    "f87cff4d-11e1-439d-ac3b-116436dab300"
+    "3e5090af-84ec-4e28-bbd2-ad3e97915afd"
   ],
   "ddl": [
     {
@@ -6645,6 +6645,19 @@
       "table": "invoice_run_released_entry"
     },
     {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "released_at",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "invoice_run_released_entry"
+    },
+    {
       "type": "uuid",
       "typeSchema": null,
       "notNull": true,
@@ -7351,6 +7364,97 @@
       "entityType": "indexes",
       "schema": "public",
       "table": "oauth_refresh_token"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "upper(\"xero_invoice_number\")",
+          "isExpression": true,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_xero_invoice_number_upper_key",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "project_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "cutoff_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_project_cutoff_at_idx",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "time_entry_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_deferred_entry_time_entry_id_idx",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run_deferred_entry"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "time_entry_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_released_entry_time_entry_id_idx",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run_released_entry"
     },
     {
       "nameExplicit": false,
@@ -8702,10 +8806,10 @@
     {
       "nameExplicit": true,
       "columns": [
-        "xero_invoice_number"
+        "xero_invoice_id"
       ],
       "nullsNotDistinct": false,
-      "name": "invoice_run_xero_invoice_number_key",
+      "name": "invoice_run_xero_invoice_id_key",
       "entityType": "uniques",
       "schema": "public",
       "table": "invoice_run"
@@ -8852,6 +8956,13 @@
     {
       "value": "\"status\" not in ('created', 'tagged') or \"xero_invoice_id\" is not null",
       "name": "invoice_run_created_has_invoice",
+      "entityType": "checks",
+      "schema": "public",
+      "table": "invoice_run"
+    },
+    {
+      "value": "\"status\" not in ('created', 'tagged') or \"xero_invoice_number\" is not null",
+      "name": "invoice_run_created_has_number",
       "entityType": "checks",
       "schema": "public",
       "table": "invoice_run"
