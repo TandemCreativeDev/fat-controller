@@ -13,6 +13,7 @@ import {
 
 import { db, pool } from "@/db"
 import {
+  invoiceCronMiss,
   invoiceRun,
   invoiceRunEntry,
   project,
@@ -144,6 +145,7 @@ describe("GET /api/cron/invoices: who is invoiced", () => {
     })
     const [created] = await db.select().from(invoiceRun)
     expect(created).toMatchObject({ source: "scheduled", createdBy: null })
+    expect(await db.select().from(invoiceCronMiss)).toEqual([])
   })
 
   it("does nothing the second time it is called on the same day", async () => {
@@ -233,6 +235,60 @@ describe("GET /api/cron/invoices: who is invoiced", () => {
       outcome: "created",
       invoiceNumber: "99-203-I01",
     })
+    const misses = await db
+      .select({
+        projectId: invoiceCronMiss.projectId,
+        invoiceDate: invoiceCronMiss.invoiceDate,
+        outcome: invoiceCronMiss.outcome,
+        reason: invoiceCronMiss.reason,
+      })
+      .from(invoiceCronMiss)
+    const named = await db
+      .select({ id: project.id, code: project.code })
+      .from(project)
+    const codeOf = (id: string) => named.find((p) => p.id === id)?.code
+    expect(
+      misses
+        .map((m) => ({ ...m, projectId: codeOf(m.projectId) }))
+        .sort((a, b) => a.projectId!.localeCompare(b.projectId!))
+    ).toEqual([
+      {
+        projectId: "99-201",
+        invoiceDate: today,
+        outcome: "skipped",
+        reason: outcome(body, "99-201")!.reason,
+      },
+      {
+        projectId: "99-202",
+        invoiceDate: today,
+        outcome: "failed",
+        reason: outcome(body, "99-202")!.reason,
+      },
+    ])
+  })
+
+  it("clears the day's miss once a later attempt creates the invoice", async () => {
+    await clock(new Date().toISOString())
+    const today = londonDate(NOW())
+    await addProject({
+      code: "99-204",
+      name: "Retried",
+      anchor: today,
+      entryStart: yesterdayAt(9, today),
+    })
+    await db.insert(syncLock).values({
+      id: "invoice",
+      token: randomUUID(),
+      lockedUntil: new Date(Date.now() + 60 * 60_000),
+    })
+    await run()
+    expect(await db.select().from(invoiceCronMiss)).toHaveLength(1)
+
+    await db.delete(syncLock).where(eq(syncLock.id, "invoice"))
+    const { body } = await run()
+
+    expect(outcome(body, "99-204")).toMatchObject({ outcome: "created" })
+    expect(await db.select().from(invoiceCronMiss)).toEqual([])
   })
   it("skips a project while another invoice is being created, and answers 200", async () => {
     await clock(new Date().toISOString())

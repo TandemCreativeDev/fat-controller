@@ -3,7 +3,7 @@ import "server-only"
 import { and, asc, eq, gte, ne } from "drizzle-orm"
 
 import { db } from "@/db"
-import { invoiceRun, project } from "@/db/schema"
+import { invoiceCronMiss, invoiceRun, project } from "@/db/schema"
 import { londonDate } from "@/lib/forecast"
 import {
   createInvoice,
@@ -60,13 +60,41 @@ async function invoiceProject(
   return { outcome: "failed", reason: "The invoice kept changing." }
 }
 
+/** Keep why a due invoice was not created, or clear it once it is. */
+async function recordAttempt(
+  projectId: string,
+  invoiceDate: string,
+  { outcome, reason }: Pick<CronOutcome, "outcome" | "reason">
+) {
+  if (outcome === "created") {
+    await db
+      .delete(invoiceCronMiss)
+      .where(
+        and(
+          eq(invoiceCronMiss.projectId, projectId),
+          eq(invoiceCronMiss.invoiceDate, invoiceDate)
+        )
+      )
+    return
+  }
+  const miss = { outcome, reason: reason ?? "No reason given." }
+  await db
+    .insert(invoiceCronMiss)
+    .values({ projectId, invoiceDate, ...miss })
+    .onConflictDoUpdate({
+      target: [invoiceCronMiss.projectId, invoiceCronMiss.invoiceDate],
+      set: { ...miss, attemptedAt: new Date() },
+    })
+}
+
 /**
  * Create a draft invoice for each active client project whose invoice date is
  * today in London, billing time up to the last complete sync (never past
  * `now`), so no invoice passes time the sync has not brought in; the preview
  * blocks a sync older than today. One project's failure never stops
  * the others, and a project that already has a run today is left alone, so a
- * second call does nothing.
+ * second call does nothing. Why a due invoice was not created is kept for the
+ * Invoices page.
  */
 export async function runInvoiceCron(now = new Date()): Promise<{
   date: string
@@ -110,18 +138,14 @@ export async function runInvoiceCron(now = new Date()): Promise<{
     } else if (hasRunToday.has(p.id)) {
       results.push(skipped("An invoice run was already made today."))
     } else {
-      try {
-        results.push({
-          ...about,
-          ...(await invoiceProject(p.id, until)),
-        })
-      } catch (err) {
-        results.push({
-          ...about,
+      const outcome = await invoiceProject(p.id, until).catch(
+        (err): Pick<CronOutcome, "outcome" | "reason"> => ({
           outcome: "failed",
           reason: err instanceof Error ? err.message : String(err),
         })
-      }
+      )
+      await recordAttempt(p.id, today, outcome).catch(() => undefined)
+      results.push({ ...about, ...outcome })
     }
   }
   return { date: today, projects: results }
