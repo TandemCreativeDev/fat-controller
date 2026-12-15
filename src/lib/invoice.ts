@@ -184,19 +184,13 @@ export function nextInvoiceNumber(
   return `${prefix}${String(highest + 1).padStart(2, "0")}`
 }
 
-/** Whether a live invoice other than the one with this reference holds the number. */
-export function numberTaken(
-  existing: (NumberedInvoice & { reference?: string | null })[],
-  number: string,
-  reference: string
-): boolean {
-  return existing.some(
+/** Whether an invoice that is not deleted holds the number, in any case. */
+export const numberTaken = (existing: NumberedInvoice[], number: string) =>
+  existing.some(
     (inv) =>
       inv.number?.toLowerCase() === number.toLowerCase() &&
-      inv.status.toUpperCase() !== "DELETED" &&
-      inv.reference !== reference
+      inv.status.toUpperCase() !== "DELETED"
   )
-}
 
 /** The due date: the invoice date plus the project's payment terms. */
 export const dueDate = (invoiceDate: string, termsDays: number) =>

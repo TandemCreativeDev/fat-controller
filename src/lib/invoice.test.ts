@@ -254,20 +254,18 @@ describe("nextInvoiceNumber", () => {
 
 describe("numberTaken", () => {
   const existing = [
-    { number: "99-901-I03", status: "DRAFT", reference: "someone-else" },
-    { number: "99-901-I04", status: "DELETED", reference: "gone" },
-    { number: "99-901-I05", status: "DRAFT", reference: "mine" },
+    { number: "99-901-I03", status: "DRAFT" },
+    { number: "99-901-I04", status: "DELETED" },
   ]
 
-  it("is taken by a live invoice with another reference, in any case", () => {
-    expect(numberTaken(existing, "99-901-I03", "mine")).toBe(true)
-    expect(numberTaken(existing, "99-901-i03", "mine")).toBe(true)
+  it("is taken by an invoice that is not deleted, in any case", () => {
+    expect(numberTaken(existing, "99-901-I03")).toBe(true)
+    expect(numberTaken(existing, "99-901-i03")).toBe(true)
   })
 
-  it("is free when the invoice is deleted or is this run's own", () => {
-    expect(numberTaken(existing, "99-901-I04", "mine")).toBe(false)
-    expect(numberTaken(existing, "99-901-I05", "mine")).toBe(false)
-    expect(numberTaken(existing, "99-901-I06", "mine")).toBe(false)
+  it("is free when the invoice is deleted or missing", () => {
+    expect(numberTaken(existing, "99-901-I04")).toBe(false)
+    expect(numberTaken(existing, "99-901-I05")).toBe(false)
   })
 })
 

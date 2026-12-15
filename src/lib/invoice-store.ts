@@ -534,7 +534,7 @@ async function createLocked(
 
   // Xero answers 200 and overwrites the invoice when a number is reused.
   const existing = await listInvoicesByNumberPrefix(numberPrefix(preview.code!))
-  if (numberTaken(existing, number, runId))
+  if (numberTaken(existing, number))
     return refuse(
       "number_taken",
       `Invoice number ${number} is already in Xero.`
