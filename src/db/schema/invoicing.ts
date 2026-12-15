@@ -39,7 +39,7 @@ export const invoiceEntryTagStatus = pgEnum("invoice_entry_tag_status", [
 
 /**
  * One attempt to bill a project's time. `id` is also sent to Xero as the
- * invoice `Reference`.
+ * `Idempotency-Key` of the invoice create.
  */
 export const invoiceRun = pgTable(
   "invoice_run",
