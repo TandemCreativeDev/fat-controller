@@ -57,7 +57,7 @@ The app bills a project's tracked Solidtime time as a draft Xero invoice. Each a
 | `created_by`               | `text`                                           | FK `user.id`, `ON DELETE SET NULL`: the run outlives the director who started it. Null for a scheduled run.                                                                                                                                       |
 | `created_at`               | `timestamptz` not null, default now              |                                                                                                                                                                                                                                                   |
 
-Index on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice_run (project_id, cutoff_at)` (the since-last-invoice lookup).
+Indexes on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice_run (project_id, cutoff_at)` (the since-last-invoice lookup), and `invoice_run_deferred_entry_time_entry_id_idx` on `time_entry_id` (the preview's `exists()` check; the primary key leads with `run_id`).
 
 **`invoice_run_entry`**: a time entry a run billed. A failed run keeps no entries, so its time can be billed again.
 
