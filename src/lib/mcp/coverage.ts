@@ -601,9 +601,18 @@ export const NESTED: readonly NestedShape[] = [
   shape<InvoicingProject[]>("get_invoicing", "projects", {
     projectId: true,
     nextInvoiceDate: true,
+    missed: true,
     preview: true,
     until: true,
   }),
+  shape<NonNullable<InvoicingProject["missed"]>>(
+    "get_invoicing",
+    "projects.missed",
+    {
+      invoiceDate: true,
+      reason: true,
+    }
+  ),
   shape<InvoicePreview & InvoicingProject["preview"]>(
     "get_invoicing",
     "projects.preview",

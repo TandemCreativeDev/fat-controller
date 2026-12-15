@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { db } from "@/db"
 import {
   contractorBill,
+  invoiceCronMiss,
   invoiceRun,
   invoiceRunDeferredEntry,
   invoiceRunEntry,
@@ -152,13 +153,20 @@ describe("MCP parity with the app", () => {
         anchor: today,
         entryStart: new Date(`${addDays(today, -4)}T09:00:00Z`),
       })
-      // A second project with no Xero contact, for a preview's problems.
-      await addProject({
+      // A second project with no Xero contact, for a preview's problems and
+      // the invoice the cron could not create.
+      const { projectId: noContact } = await addProject({
         code: "99-702",
         name: "Parity without contact",
         anchor: today,
         contact: false,
         entryStart: new Date(`${addDays(today, -4)}T09:00:00Z`),
+      })
+      await db.insert(invoiceCronMiss).values({
+        projectId: noContact,
+        invoiceDate: today,
+        outcome: "skipped",
+        reason: "The project has no Xero contact.",
       })
       const operating = randomUUID()
       await db.insert(settings).values({
