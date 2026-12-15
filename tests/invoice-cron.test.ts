@@ -186,6 +186,7 @@ describe("GET /api/cron/invoices: who is invoiced", () => {
       status: "created",
       source: "reconciled",
       xeroInvoiceId: randomUUID(),
+      xeroInvoiceNumber: "TST-0001",
       totalGbp: "0.00",
     })
 
