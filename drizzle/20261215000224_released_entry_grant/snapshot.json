@@ -1,10 +1,10 @@
 {
+  "id": "a82996cc-a107-49c7-aa8c-03d205f92ac3",
+  "prevIds": [
+    "8627a76c-8ad7-4e04-b1d0-c3cfb1ace0c2"
+  ],
   "version": "8",
   "dialect": "postgres",
-  "id": "326a1899-620c-4f06-8cd1-af338ac7c191",
-  "prevIds": [
-    "d4199bb4-2b15-4667-8215-0c623d6cdbc1"
-  ],
   "ddl": [
     {
       "values": [
@@ -6373,32 +6373,6 @@
       "default": null,
       "generated": null,
       "identity": null,
-      "name": "tag_name",
-      "entityType": "columns",
-      "schema": "public",
-      "table": "invoice_run"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "tag_id",
-      "entityType": "columns",
-      "schema": "public",
-      "table": "invoice_run"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
       "name": "created_by",
       "entityType": "columns",
       "schema": "public",
@@ -6582,6 +6556,19 @@
       "generated": null,
       "identity": null,
       "name": "untag_error",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "invoice_run_released_entry"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "released_at",
       "entityType": "columns",
       "schema": "public",
       "table": "invoice_run_released_entry"
@@ -7293,6 +7280,97 @@
       "entityType": "indexes",
       "schema": "public",
       "table": "oauth_refresh_token"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "upper(\"xero_invoice_number\")",
+          "isExpression": true,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_xero_invoice_number_upper_key",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "project_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "cutoff_at",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_project_cutoff_at_idx",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "time_entry_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_deferred_entry_time_entry_id_idx",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run_deferred_entry"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "time_entry_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "invoice_run_released_entry_time_entry_id_idx",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "invoice_run_released_entry"
     },
     {
       "nameExplicit": false,
@@ -8634,10 +8712,10 @@
     {
       "nameExplicit": true,
       "columns": [
-        "xero_invoice_number"
+        "xero_invoice_id"
       ],
       "nullsNotDistinct": false,
-      "name": "invoice_run_xero_invoice_number_key",
+      "name": "invoice_run_xero_invoice_id_key",
       "entityType": "uniques",
       "schema": "public",
       "table": "invoice_run"
@@ -8789,8 +8867,8 @@
       "table": "invoice_run"
     },
     {
-      "value": "(\"tag_name\" is null) = (\"tag_id\" is null)",
-      "name": "invoice_run_tag_pair",
+      "value": "\"status\" not in ('created', 'tagged') or \"xero_invoice_number\" is not null",
+      "name": "invoice_run_created_has_number",
       "entityType": "checks",
       "schema": "public",
       "table": "invoice_run"

@@ -187,8 +187,12 @@ export const invoiceRunReleasedEntry = pgTable(
     timeEntryId: uuid("time_entry_id").notNull(),
     untag: boolean("untag").notNull(),
     untagError: text("untag_error"),
+    releasedAt: tstz("released_at").notNull().defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.runId, t.timeEntryId] })]
+  (t) => [
+    primaryKey({ columns: [t.runId, t.timeEntryId] }),
+    index("invoice_run_released_entry_time_entry_id_idx").on(t.timeEntryId),
+  ]
 )
 
 export const reconcileDecisionKind = pgEnum("reconcile_decision_kind", [
