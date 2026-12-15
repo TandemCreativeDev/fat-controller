@@ -2,6 +2,7 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 
+import { formatDay } from "@/lib/format"
 import type { InvoicingPage, InvoicingRun } from "@/lib/invoicing-store"
 
 const run = (over: Partial<InvoicingRun>): InvoicingRun => ({
@@ -40,6 +41,10 @@ const page: InvoicingPage = {
     {
       projectId: PROJECT,
       nextInvoiceDate: "2026-03-14",
+      missed: {
+        invoiceDate: "2026-03-09",
+        reason: "Solidtime has not synced since the invoice date.",
+      },
       preview: {
         projectId: PROJECT,
         projectName: "Example Build",
@@ -155,6 +160,13 @@ describe("the Invoices page", () => {
       expect.stringContaining('value="up"'),
     ])
     expect(html.match(/Suggested/g)).toHaveLength(1)
+  })
+
+  it("says when a due invoice was not created, and why", async () => {
+    const html = await render("draft")
+
+    expect(html).toContain(`Due ${formatDay("2026-03-09")}, not created`)
+    expect(html).toContain("Solidtime has not synced since the invoice date.")
   })
 
   it("does not show Matched for an invoice whose entries another run holds", async () => {
