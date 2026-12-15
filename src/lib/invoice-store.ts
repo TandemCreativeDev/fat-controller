@@ -55,7 +55,6 @@ import {
   getItem,
   isRejection,
   listInvoicesByNumberPrefix,
-  listInvoicesByReference,
   postDraftInvoice,
 } from "@/lib/xero/invoices"
 
@@ -494,23 +493,25 @@ async function markCreated(runId: string, xeroId: string, number: string) {
     .where(eq(invoiceRun.id, runId))
 }
 
-/** A pending run's invoice exists in Xero or it doesn't: look it up by the run id it was sent as, and tag a found one's entries. */
+/** A pending run's invoice exists in Xero or it doesn't: look it up by the number it was sent with, and tag a found one's entries. */
 async function settlePendingRuns() {
   const pending = await db
     .select({ id: invoiceRun.id, number: invoiceRun.xeroInvoiceNumber })
     .from(invoiceRun)
     .where(eq(invoiceRun.status, "pending"))
   for (const run of pending) {
-    const live = (await listInvoicesByReference(run.id)).find((i) =>
-      isLive(i.status)
+    const number = run.number!
+    const live = (await listInvoicesByNumberPrefix(number)).find(
+      (i) =>
+        i.number?.toLowerCase() === number.toLowerCase() && isLive(i.status)
     )
     if (live) {
-      await markCreated(run.id, live.id, live.number ?? run.number!)
+      await markCreated(run.id, live.id, live.number ?? number)
       await retagRunLocked(run.id).catch(() => undefined)
     } else
       await markFailed(
         run.id,
-        "Left pending, and no invoice with this reference exists in Xero."
+        "Left pending, and no invoice with this number exists in Xero."
       )
   }
 }

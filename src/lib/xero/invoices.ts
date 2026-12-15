@@ -11,7 +11,6 @@ const noCount = () => {}
 const invoiceSchema = z.looseObject({
   InvoiceID: z.string(),
   InvoiceNumber: z.string().nullish(),
-  Reference: z.string().nullish(),
   Status: z.string(),
 })
 
@@ -23,14 +22,12 @@ const invoicePageSchema = z.looseObject({
 export type LiveInvoice = {
   id: string
   number: string | null
-  reference: string | null
   status: string
 }
 
 const toLive = (i: z.infer<typeof invoiceSchema>): LiveInvoice => ({
   id: i.InvoiceID,
   number: i.InvoiceNumber ?? null,
-  reference: i.Reference ?? null,
   status: i.Status,
 })
 
@@ -61,20 +58,6 @@ export async function listInvoicesByNumberPrefix(
     found.push(...body.Invoices.map(toLive))
     if (page >= (body.pagination?.pageCount ?? 1)) return found
   }
-}
-
-/** Invoices carrying exactly this reference, deleted ones included. */
-export async function listInvoicesByReference(
-  reference: string
-): Promise<LiveInvoice[]> {
-  const body = invoicePageSchema.parse(
-    await xeroGet(
-      "Invoices",
-      { params: { where: `Reference==${quoted(reference)}` } },
-      noCount
-    )
-  )
-  return body.Invoices.map(toLive)
 }
 
 const itemPageSchema = z.looseObject({
@@ -123,7 +106,7 @@ export async function getItem(code: string): Promise<LiveItem | null> {
 }
 
 export type DraftInvoice = {
-  /** Sent as `Reference` and as the `Idempotency-Key`. */
+  /** Sent as the `Idempotency-Key` only: the client sees the `Reference`. */
   runId: string
   contactId: string
   number: string
@@ -152,7 +135,6 @@ export async function postDraftInvoice(
     InvoiceNumber: inv.number,
     Date: inv.date,
     DueDate: inv.dueDate,
-    Reference: inv.runId,
     LineAmountTypes: "Exclusive",
     LineItems: inv.lines.map((l) => ({
       ItemCode: l.itemCode,

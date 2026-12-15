@@ -54,7 +54,6 @@ let calls: { method: string; url: URL; headers: Headers; body: unknown }[] = []
 let xeroInvoices: {
   InvoiceID: string
   InvoiceNumber: string
-  Reference: string
   Status: string
 }[] = []
 let postBehaviour: "ok" | "reject" | "network" | "network-after-create" = "ok"
@@ -108,7 +107,6 @@ function respond(url: URL, init: RequestInit | undefined) {
       const created = {
         InvoiceID: randomUUID(),
         InvoiceNumber: body.InvoiceNumber,
-        Reference: body.Reference,
         Status: "DRAFT",
       }
       if (postBehaviour === "network") throw new TypeError("fetch failed")
@@ -117,13 +115,10 @@ function respond(url: URL, init: RequestInit | undefined) {
         throw new TypeError("fetch failed")
       return Response.json({ Invoices: [created] })
     }
-    const prefix = /StartsWith\("(.+)"\)/.exec(where)?.[1]
-    const reference = /Reference=="(.+)"/.exec(where)?.[1]
+    const prefix = /StartsWith\("(.+)"\)/.exec(where)?.[1] ?? ""
     return Response.json({
       Invoices: xeroInvoices.filter((i) =>
-        prefix
-          ? i.InvoiceNumber.toUpperCase().startsWith(prefix)
-          : i.Reference === reference
+        i.InvoiceNumber.toUpperCase().startsWith(prefix)
       ),
       pagination: { pageCount: 1 },
     })
@@ -644,9 +639,9 @@ describe("createInvoice", () => {
     const [post] = posts()
     const [run] = await runs()
     expect(post.body).not.toHaveProperty("Status")
+    expect(post.body).not.toHaveProperty("Reference")
     expect(post.body).toMatchObject({
       Type: "ACCREC",
-      Reference: run.id,
       InvoiceNumber: "99-901-I01",
       LineAmountTypes: "Exclusive",
       Contact: { ContactID: CONTACT },
@@ -734,7 +729,6 @@ describe("createInvoice", () => {
       xeroInvoices.push({
         InvoiceID: randomUUID(),
         InvoiceNumber: "99-901-I05",
-        Reference: "by hand",
         Status: "AUTHORISED",
       })
 
@@ -747,7 +741,6 @@ describe("createInvoice", () => {
       xeroInvoices.push({
         InvoiceID: randomUUID(),
         InvoiceNumber: "99-901-i01",
-        Reference: "by hand",
         Status: "DRAFT",
       })
 
