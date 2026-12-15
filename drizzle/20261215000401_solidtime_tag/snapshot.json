@@ -9102,6 +9102,114 @@
       "name": "v_forecast_sales_invoice",
       "entityType": "views",
       "schema": "public"
+    },
+    {
+      "values": [
+        "skipped",
+        "failed"
+      ],
+      "name": "invoice_cron_miss_outcome",
+      "entityType": "enums",
+      "schema": "public"
+    },
+    {
+      "isRlsEnabled": false,
+      "name": "invoice_cron_miss",
+      "entityType": "tables",
+      "schema": "public"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "project_id",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "invoice_cron_miss"
+    },
+    {
+      "type": "date",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "invoice_date",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "invoice_cron_miss"
+    },
+    {
+      "type": "invoice_cron_miss_outcome",
+      "typeSchema": "public",
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "outcome",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "invoice_cron_miss"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "reason",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "invoice_cron_miss"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "name": "attempted_at",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "invoice_cron_miss"
+    },
+    {
+      "nameExplicit": false,
+      "columns": [
+        "project_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "project",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "name": "invoice_cron_miss_project_id_project_id_fkey",
+      "entityType": "fks",
+      "schema": "public",
+      "table": "invoice_cron_miss"
+    },
+    {
+      "columns": [
+        "project_id",
+        "invoice_date"
+      ],
+      "nameExplicit": false,
+      "name": "invoice_cron_miss_pkey",
+      "entityType": "pks",
+      "schema": "public",
+      "table": "invoice_cron_miss"
     }
   ],
   "renames": []
