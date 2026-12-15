@@ -35,6 +35,7 @@ export const ALLOWED = [
   "forecast_override",
   "forecast_snapshot",
   "hold_back",
+  "invoice_cron_miss",
   "invoice_expectation",
   "invoice_run",
   "invoice_run_deferred_entry",

@@ -78,6 +78,16 @@ Indexes on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice
 | `user_id`       | `uuid` not null        | Who ran the timer, copied from the entry when the run was made. No FK: `solidtime_member` is a cache the sync replaces.                                                                                                                   |
 | `started_at`    | `timestamptz` not null | When the timer started, copied from the entry. A snapshot, with `user_id`, so the run still says whose time it left out and since when, and tagging can list the entry from that start, whatever the sync later does to the cached entry. |
 
+**`invoice_cron_miss`**: why the daily cron did not create a project's invoice on one of its invoice dates, so the Invoices page can say so. A later attempt that day replaces it, and one that creates the invoice removes it. The page stops showing it once any run that is not reconciled is made on or after that date.
+
+| Column         | Type                                 | Notes                                                                                                                        |
+| -------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `project_id`   | `uuid` not null                      | FK `project.id`, `ON DELETE CASCADE`. PK with `invoice_date`.                                                                |
+| `invoice_date` | `date` not null                      | The London invoice date the cron ran for.                                                                                    |
+| `outcome`      | `invoice_cron_miss_outcome` not null | `skipped` (the preview was blocked, or another create held the lease) or `failed` (Xero or the create refused, or an error). |
+| `reason`       | `text` not null                      | The cron's reason, as shown on the page.                                                                                     |
+| `attempted_at` | `timestamptz` not null, default now  | The latest attempt that day.                                                                                                 |
+
 **`reconcile_decision`**: a director's answer for a past Xero invoice the reconcile could not match. One per invoice.
 
 | Column                     | Type                                | Notes                                                                                                                                                                                                                        |

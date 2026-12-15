@@ -135,6 +135,30 @@ export const invoiceRunDeferredEntry = pgTable(
   ]
 )
 
+export const invoiceCronMissOutcome = pgEnum("invoice_cron_miss_outcome", [
+  "skipped",
+  "failed",
+])
+
+/**
+ * Why the cron did not create a project's invoice on one of its invoice dates.
+ * A later attempt that day replaces it, and one that creates the invoice
+ * removes it.
+ */
+export const invoiceCronMiss = pgTable(
+  "invoice_cron_miss",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    invoiceDate: date("invoice_date").notNull(),
+    outcome: invoiceCronMissOutcome("outcome").notNull(),
+    reason: text("reason").notNull(),
+    attemptedAt: tstz("attempted_at").notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.invoiceDate] })]
+)
+
 export const reconcileDecisionKind = pgEnum("reconcile_decision_kind", [
   "window",
   "lump_sum",

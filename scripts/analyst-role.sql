@@ -29,6 +29,7 @@ GRANT SELECT ON "custom_invoice" TO fc_analyst;
 GRANT SELECT ON "forecast_override" TO fc_analyst;
 GRANT SELECT ON "forecast_snapshot" TO fc_analyst;
 GRANT SELECT ON "hold_back" TO fc_analyst;
+GRANT SELECT ON "invoice_cron_miss" TO fc_analyst;
 GRANT SELECT ON "invoice_expectation" TO fc_analyst;
 GRANT SELECT ON "invoice_run" TO fc_analyst;
 GRANT SELECT ON "invoice_run_deferred_entry" TO fc_analyst;
