@@ -131,11 +131,11 @@ Indexes on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice
 
 **Invoice settings on `project`:**
 
-| Column                 | Type                                            | Notes                                                                             |
-| ---------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------- |
+| Column                 | Type                                            | Notes                                                                                                                                                                                                               |
+| ---------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `xero_item_code`       | `text`                                          | The Xero item the invoice lines bill against; it wins when set. Null: each preview uses the item on the code's latest invoice if still sold at the charge rate, else the one sold item at the rate. No FK (see 4a). |
-| `invoice_line_split`   | `invoice_line_split` not null, default `single` | `single` (one line) or `member` (one line per team member).                       |
-| `invoice_tag_template` | `text` not null, default `{number}`             | The tag written to each billed time entry; `{number}` becomes the invoice number. |
+| `invoice_line_split`   | `invoice_line_split` not null, default `single` | `single` (one line) or `member` (one line per team member).                                                                                                                                                         |
+| `invoice_tag_template` | `text` not null, default `{number}`             | The tag written to each billed time entry; `{number}` becomes the invoice number.                                                                                                                                   |
 
 ---
 
