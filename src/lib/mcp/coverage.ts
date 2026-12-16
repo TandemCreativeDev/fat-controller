@@ -622,6 +622,7 @@ export const NESTED: readonly NestedShape[] = [
       code: true,
       contactId: true,
       itemCode: true,
+      itemSource: true,
       window: true,
       invoiceDate: true,
       dueDate: true,

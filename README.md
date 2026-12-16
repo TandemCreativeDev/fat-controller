@@ -62,7 +62,7 @@ Xero is read-only, except that the app can create draft invoices.
 
 ## Invoicing
 
-Each client project is set up in Settings, Projects: its Xero contact, the invoice code, the charge rate per day, the invoice dates (an anchor date and an interval, with extra and skipped dates), the Xero item it bills, whether the invoice has one line or one per person, and the tag put on the time entries it bills. The Xero item must be a sold item whose price equals the charge rate.
+Each client project is set up in Settings, Projects: its Xero contact, the invoice code, the charge rate per day, the invoice dates (an anchor date and an interval, with extra and skipped dates), the Xero item it bills (optional), whether the invoice has one line or one per person, and the tag put on the time entries it bills. The Xero item must be a sold item whose price equals the charge rate. Left empty, each preview picks the item on the code's latest invoice if it is still sold at the charge rate, otherwise the one sold item priced at the rate.
 
 An invoice bills every finished time entry on the project's Solidtime projects that no earlier invoice has billed, up to the moment it is created. Time is turned into days using the hours per day and day rounding settings, priced at the charge rate, and capped at the project's most days per invoice. The first invoice also needs the forecast start date, which is where billing begins.
 

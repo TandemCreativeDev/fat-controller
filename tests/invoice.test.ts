@@ -247,6 +247,17 @@ async function addXeroInvoice(
   return invoiceId
 }
 
+const addItem = (code: string, salesUnitPrice = "400.0000") =>
+  db
+    .insert(xeroItem)
+    .values({
+      itemId: randomUUID(),
+      code,
+      isSold: true,
+      salesUnitPrice,
+      raw: {},
+    })
+
 const fresh = () => previewInvoice(projectId, UNTIL)
 const kinds = (p: Awaited<ReturnType<typeof fresh>>) =>
   p.problems.map((x) => x.kind)
@@ -833,7 +844,35 @@ describe("previewInvoice: blocking problems", () => {
       () => setProject({ xeroContactId: null }),
     ],
     ["no rate", "missing_rate", () => setProject({ chargeRateGbp: null })],
-    ["no item", "missing_item", () => setProject({ xeroItemCode: null })],
+    [
+      "no item and none at the rate",
+      "missing_item",
+      () =>
+        Promise.all([
+          setProject({ xeroItemCode: null }),
+          db.update(xeroItem).set({ salesUnitPrice: "425.0000" }),
+        ]),
+    ],
+    [
+      "no item and several at the rate",
+      "item_ambiguous",
+      () =>
+        Promise.all([setProject({ xeroItemCode: null }), addItem("DAY-TWIN")]),
+    ],
+    [
+      "no item and a latest invoice billing several items",
+      "several_items",
+      async () => {
+        await setProject({ xeroItemCode: null })
+        const invoiceId = await addXeroInvoice("99-901-I01", "2026-02-27")
+        await db.insert(xeroInvoiceLine).values({
+          lineItemId: randomUUID(),
+          invoiceId,
+          itemCode: "DAY-TWIN",
+          quantity: "1",
+        })
+      },
+    ],
     [
       "an item Xero does not have",
       "item_not_in_xero",
@@ -881,10 +920,141 @@ describe("previewInvoice: blocking problems", () => {
   })
 })
 
+describe("previewInvoice: the item", () => {
+  beforeEach(async () => {
+    await db.update(project).set({ xeroItemCode: null })
+    await addEntry({ start: "2026-03-02T09:00:00Z" })
+  })
+
+  it("uses the one sold item at the charge rate for a project with no invoices", async () => {
+    const preview = await fresh()
+
+    expect(preview).toMatchObject({ itemCode: "DAY", itemSource: "rate" })
+    expect(preview.problems).toEqual([])
+  })
+
+  it("prefers the latest invoice's item when it is still at the rate", async () => {
+    await addItem("DAY-TWIN")
+    const invoiceId = await addXeroInvoice("99-901-I01", "2026-02-27")
+    await db
+      .update(xeroInvoiceLine)
+      .set({ itemCode: "DAY-TWIN" })
+      .where(eq(xeroInvoiceLine.invoiceId, invoiceId))
+
+    expect(await fresh()).toMatchObject({
+      itemCode: "DAY-TWIN",
+      itemSource: "last_invoice",
+    })
+  })
+
+  it("moves to the item at the new rate when the latest invoice's item is at the old one", async () => {
+    await addItem("DAY-OLD", "300.0000")
+    const invoiceId = await addXeroInvoice("99-901-I01", "2026-02-27")
+    await db
+      .update(xeroInvoiceLine)
+      .set({ itemCode: "DAY-OLD" })
+      .where(eq(xeroInvoiceLine.invoiceId, invoiceId))
+
+    expect(await fresh()).toMatchObject({ itemCode: "DAY", itemSource: "rate" })
+  })
+
+  describe("which invoice is the latest", () => {
+    const billing = async (
+      number: string,
+      date: string | null,
+      itemCode: string | null,
+      set: Partial<typeof xeroInvoice.$inferInsert> = {}
+    ) => {
+      const invoiceId = await addXeroInvoice(number, date ?? "2026-01-01")
+      await db
+        .update(xeroInvoiceLine)
+        .set({ itemCode })
+        .where(eq(xeroInvoiceLine.invoiceId, invoiceId))
+      await db
+        .update(xeroInvoice)
+        .set({ date, ...set })
+        .where(eq(xeroInvoice.invoiceId, invoiceId))
+    }
+
+    beforeEach(async () => {
+      await addItem("DAY-TWIN")
+      await addItem("DAY-OTHER")
+      await billing("99-901-I01", "2026-02-01", "DAY-TWIN")
+    })
+
+    const expectTwin = async () =>
+      expect(await fresh()).toMatchObject({
+        itemCode: "DAY-TWIN",
+        itemSource: "last_invoice",
+      })
+
+    it.each(["VOIDED", "DELETED"])(
+      "skips a newer %s invoice",
+      async (status) => {
+        await billing("99-901-I02", "2026-02-27", "DAY-OTHER", { status })
+
+        await expectTwin()
+      }
+    )
+
+    it("skips a newer bill that is not a sales invoice", async () => {
+      await billing("99-901-I02", "2026-02-27", "DAY-OTHER", {
+        type: "ACCPAY",
+      })
+
+      await expectTwin()
+    })
+
+    it("falls through a newer invoice with only free-text lines", async () => {
+      await billing("99-901-I02", "2026-02-27", null)
+
+      await expectTwin()
+    })
+
+    it("ranks an undated invoice after a dated one", async () => {
+      await billing("99-901-I02", null, "DAY-OTHER")
+
+      await expectTwin()
+    })
+
+    it("takes the later dated invoice", async () => {
+      await billing("99-901-I02", "2026-02-27", "DAY-OTHER")
+
+      expect(await fresh()).toMatchObject({
+        itemCode: "DAY-OTHER",
+        itemSource: "last_invoice",
+      })
+    })
+
+    it("breaks a date tie by the most recently updated", async () => {
+      await db
+        .update(xeroInvoice)
+        .set({ updatedAt: new Date("2026-02-02T10:00:00Z") })
+      await billing("99-901-I02", "2026-02-01", "DAY-OTHER", {
+        updatedAt: new Date("2026-02-02T09:00:00Z"),
+      })
+
+      await expectTwin()
+    })
+  })
+})
+
 describe("createInvoice", () => {
   beforeEach(async () => {
     await addEntry({ start: "2026-03-02T09:00:00Z", seconds: 7.5 * HOUR })
     await addEntry({ start: "2026-03-03T09:00:00Z", seconds: 3 * HOUR })
+  })
+
+  it("posts the item it chose from the rate when the project has none", async () => {
+    await db.update(project).set({ xeroItemCode: null })
+
+    const result = await createNow()
+
+    expect(result).toMatchObject({ ok: true })
+    const [post] = posts()
+    expect(
+      (post.body as { LineItems: { ItemCode: string }[] }).LineItems[0]
+    ).toMatchObject({ ItemCode: "DAY" })
   })
 
   it("posts one draft and records it with its entries", async () => {

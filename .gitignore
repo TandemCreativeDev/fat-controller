@@ -45,3 +45,6 @@ skills-lock.json
 
 # orchestrate agent worktrees
 .claude/worktrees/
+
+# database
+seed.sql
