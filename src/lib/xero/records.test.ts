@@ -9,6 +9,7 @@ import {
   maxUpdated,
   parseBankSummary,
   paymentSchema,
+  sentAtFromHistory,
 } from "./records"
 
 // Shapes follow Xero's documented JSON, trimmed to what we read plus one unread field.
@@ -81,6 +82,7 @@ describe("mapInvoice", () => {
         lineItemId: "52208ff9-528a-4985-a9ad-b2b1d4210e38",
         invoiceId: invoiceJson.InvoiceID,
         description: "Consulting",
+        itemCode: null,
         accountCode: "200",
         quantity: "1.5",
         unitAmount: "1000",
@@ -218,5 +220,66 @@ describe("parseBankSummary", () => {
   it("returns nothing for an unexpected body", () => {
     expect(parseBankSummary({ nope: true })).toEqual([])
     expect(parseBankSummary(null)).toEqual([])
+  })
+})
+
+describe("sentAtFromHistory", () => {
+  const record = (Changes: string, iso: string) => ({
+    Changes,
+    DateUTC: `/Date(${Date.parse(iso)}+0000)/`,
+  })
+  const sentAt = (...records: ReturnType<typeof record>[]) =>
+    sentAtFromHistory({ HistoryRecords: records })?.toISOString() ?? null
+
+  it.each([
+    ["never sent", [record("Created", "2026-01-01T00:00:00Z")], null],
+    [
+      "sent once",
+      [record("Invoice Sent", "2026-01-03T00:00:00Z")],
+      "2026-01-03T00:00:00.000Z",
+    ],
+    [
+      "sent twice, newest listed first",
+      [
+        record("Invoice Sent", "2026-01-05T00:00:00Z"),
+        record("Invoice Sent", "2026-01-03T00:00:00Z"),
+      ],
+      "2026-01-05T00:00:00.000Z",
+    ],
+    [
+      "unsent after the send",
+      [
+        record("Invoice Unsent", "2026-01-04T00:00:00Z"),
+        record("Invoice Sent", "2026-01-03T00:00:00Z"),
+      ],
+      null,
+    ],
+    [
+      "sent again after an unsend",
+      [
+        record("Invoice Sent", "2026-01-06T00:00:00Z"),
+        record("Invoice Unsent", "2026-01-04T00:00:00Z"),
+        record("Invoice Sent", "2026-01-03T00:00:00Z"),
+      ],
+      "2026-01-06T00:00:00.000Z",
+    ],
+    [
+      "marked as sent in Xero, which records it in lower case",
+      [
+        record("Invoice sent", "2026-01-03T00:00:00Z"),
+        record("Approved", "2026-01-02T00:00:00Z"),
+      ],
+      "2026-01-03T00:00:00.000Z",
+    ],
+  ])("%s", (_, records, expected) => {
+    expect(sentAt(...records)).toBe(expected)
+  })
+
+  it("rejects an unreadable date", () => {
+    expect(() =>
+      sentAtFromHistory({
+        HistoryRecords: [{ Changes: "Invoice Sent", DateUTC: "yesterday" }],
+      })
+    ).toThrow()
   })
 })

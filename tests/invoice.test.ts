@@ -19,6 +19,7 @@ import {
   user,
   xeroConnection,
   xeroInvoice,
+  xeroInvoiceLine,
   xeroItem,
 } from "@/db/schema"
 import { env } from "@/env"
@@ -187,6 +188,7 @@ async function addRun(o: {
   number: string
   windowFrom?: string
   entryIds?: string[]
+  xeroInvoiceId?: string
 }) {
   const runId = randomUUID()
   await db.insert(invoiceRun).values({
@@ -197,7 +199,7 @@ async function addRun(o: {
     cutoffAt: new Date(o.cutoffAt),
     status: "created",
     source: "scheduled",
-    xeroInvoiceId: randomUUID(),
+    xeroInvoiceId: o.xeroInvoiceId ?? randomUUID(),
     xeroInvoiceNumber: o.number,
     totalGbp: "100.00",
   })
@@ -212,10 +214,12 @@ async function addRun(o: {
   return runId
 }
 
+/** An authorised invoice billing, by default, far more days than were tracked, so the reconcile flags it. */
 async function addXeroInvoice(
   number: string,
   date: string,
-  invoiceId: string = randomUUID()
+  invoiceId: string = randomUUID(),
+  days = "50"
 ) {
   await db.insert(xeroInvoice).values({
     invoiceId,
@@ -225,6 +229,13 @@ async function addXeroInvoice(
     status: "AUTHORISED",
     raw: {},
   })
+  await db.insert(xeroInvoiceLine).values({
+    lineItemId: randomUUID(),
+    invoiceId,
+    itemCode: "DAY",
+    quantity: days,
+  })
+  return invoiceId
 }
 
 const fresh = () => previewInvoice(projectId, UNTIL)
@@ -343,6 +354,9 @@ describe("previewInvoice: the window", () => {
       [included, notBillable].sort()
     )
     expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
+    expect(preview.warnings).toEqual([
+      expect.objectContaining({ kind: "flagged_invoices", count: 1 }),
+    ])
     expect(preview.entries.map((e) => e.id)).not.toContain(lateOne)
     expect(preview.entries.map((e) => e.id)).not.toContain(lateTwo)
     expect(preview.invoiceNumber).toBe("99-901-I03")
@@ -387,6 +401,48 @@ describe("previewInvoice: the window", () => {
     expect(preview.entries.map((e) => e.id)).not.toContain(beforeStart)
   })
 
+  it("starts after a reconciled invoice, and warns how many invoices are flagged", async () => {
+    const before = await addEntry({ start: "2026-03-05T09:00:00Z" })
+    const after = await addEntry({ start: "2026-03-21T09:00:00Z" })
+    const reconciled = await addRun({
+      cutoffAt: "2026-03-20T12:00:00Z",
+      number: "99-901-I02",
+      entryIds: [before],
+    })
+    await db
+      .update(invoiceRun)
+      .set({ source: "reconciled" })
+      .where(eq(invoiceRun.id, reconciled))
+    await addXeroInvoice("99-901-I01", "2026-03-10")
+    await addXeroInvoice("99-901-I03", "2026-03-12")
+
+    const preview = await fresh()
+
+    expect(preview.window.from).toBe("2026-03-20T12:00:00.000Z")
+    expect(preview.entries.map((e) => e.id)).toEqual([after])
+    expect(preview.warnings).toEqual([
+      expect.objectContaining({ kind: "flagged_invoices", count: 2 }),
+    ])
+    expect(preview.invoiceNumber).toBe("99-901-I04")
+  })
+
+  it("does not warn about an invoice the ledger already holds, even when it no longer matches", async () => {
+    const invoiceId = await addXeroInvoice("99-901-I01", "2026-03-10")
+    const reconciled = await addRun({
+      cutoffAt: "2026-03-10T23:59:59.999Z",
+      number: "99-901-I01",
+      xeroInvoiceId: invoiceId,
+    })
+    await db
+      .update(invoiceRun)
+      .set({ source: "reconciled" })
+      .where(eq(invoiceRun.id, reconciled))
+
+    const preview = await fresh()
+
+    expect(preview.warnings).toEqual([])
+  })
+
   it("starts after the last run when that is later than the last invoice", async () => {
     const billed = await addEntry({ start: "2026-03-15T09:00:00Z" })
     const later = await addEntry({ start: "2026-03-21T09:00:00Z" })
@@ -428,6 +484,82 @@ describe("previewInvoice: the window", () => {
     const preview = await fresh()
 
     expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
+  })
+
+  it("flags a matching outside invoice reusing a deleted draft's number, and offers none of its time", async () => {
+    await addEntry({ start: "2026-03-12T09:00:00Z", seconds: 7.5 * HOUR })
+    const after = await addEntry({ start: "2026-03-16T09:00:00Z" })
+    await addRun({ cutoffAt: "2026-03-10T12:00:00Z", number: "99-901-I01" })
+    await addXeroInvoice("99-901-I01", "2026-03-14", randomUUID(), "1")
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([after])
+    expect(preview.window.from).toBe("2026-03-14T23:59:59.999Z")
+    expect(preview.warnings).toEqual([
+      expect.objectContaining({ kind: "flagged_invoices", count: 1 }),
+    ])
+  })
+
+  it("bills late time in an app window that a later reconciled invoice follows, but not inside that invoice's window", async () => {
+    await addRun({
+      windowFrom: "2026-01-31T18:00:00Z",
+      cutoffAt: "2026-02-28T18:00:00Z",
+      number: "99-901-I01",
+    })
+    const reconciled = await addRun({
+      windowFrom: "2026-02-28T18:00:00Z",
+      cutoffAt: "2026-03-10T18:00:00Z",
+      number: "99-901-I02",
+    })
+    await db
+      .update(invoiceRun)
+      .set({ source: "reconciled" })
+      .where(eq(invoiceRun.id, reconciled))
+    const late = await addEntry({ start: "2026-02-10T09:00:00Z" })
+    await addEntry({ start: "2026-03-05T09:00:00Z" })
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([late])
+  })
+
+  it("bills late time only from the app's own runs, never from reconciled history", async () => {
+    const history = await addEntry({ start: "2026-03-05T09:00:00Z" })
+    const late = await addEntry({ start: "2026-03-15T09:00:00Z" })
+    const reconciled = await addRun({
+      windowFrom: "1970-01-01T00:00:00Z",
+      cutoffAt: "2026-03-10T12:00:00Z",
+      number: "99-901-I01",
+    })
+    await db
+      .update(invoiceRun)
+      .set({ source: "reconciled" })
+      .where(eq(invoiceRun.id, reconciled))
+
+    expect((await fresh()).entries.map((e) => e.id)).toEqual([late])
+
+    await addRun({
+      windowFrom: "2026-03-10T12:00:00Z",
+      cutoffAt: "2026-03-20T12:00:00Z",
+      number: "99-901-I02",
+    })
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([late])
+    expect(preview.entries.map((e) => e.id)).not.toContain(history)
+  })
+
+  it("leaves out the time of a matched invoice the reconcile has yet to record", async () => {
+    await addEntry({ start: "2026-03-12T09:00:00Z", seconds: 7.5 * HOUR })
+    const after = await addEntry({ start: "2026-03-16T09:00:00Z" })
+    await addXeroInvoice("99-901-I01", "2026-03-14", randomUUID(), "1")
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([after])
+    expect(preview.warnings).toEqual([])
   })
 
   it("opens a first invoice's window just before its earliest entry, and tags from that day", async () => {

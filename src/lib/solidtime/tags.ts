@@ -230,8 +230,7 @@ async function tagPending(
  */
 export async function retagRun(runId: string): Promise<RetagResult> {
   const leased = await withInvoiceLease(() => retagRunLocked(runId))
-  if (!leased.held)
-    throw new Error("Another invoice is being created or tagged.")
+  if (!leased) throw new Error("Another invoice is being created or tagged.")
   return leased.value
 }
 

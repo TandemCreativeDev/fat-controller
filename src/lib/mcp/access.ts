@@ -42,6 +42,7 @@ export const ALLOWED = [
   "person",
   "project",
   "project_solidtime",
+  "reconcile_decision",
   "reserve_correction",
   "reserve_repayment",
   "running_cost_fixed",

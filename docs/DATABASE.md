@@ -36,7 +36,7 @@ The schema falls into these areas, one file each under `src/db/schema`:
 
 ### 3a. Invoicing
 
-The app bills a project's tracked Solidtime time as a draft Xero invoice. Each attempt is an `invoice_run`; each time entry it billed is an `invoice_run_entry`. The ledger is what stops the same time being billed twice. Time logged late, finished and unbilled but started before the last run's `cutoff_at`, goes on the next invoice, back to the forecast start but never at or before an invoice outside the ledger.
+The app bills a project's tracked Solidtime time as a draft Xero invoice. Each attempt is an `invoice_run`; each time entry it billed is an `invoice_run_entry`. The ledger is what stops the same time being billed twice. Time logged late, finished and unbilled but started before the last run's `cutoff_at`, goes on the next invoice, back to the forecast start but never at or before an invoice outside the ledger (see 4d).
 
 **`invoice_run`**: one attempt to bill a project's time over a window. Its `id` is sent to Xero as the `Idempotency-Key` of the invoice create, never on the invoice itself.
 
@@ -47,7 +47,7 @@ The app bills a project's tracked Solidtime time as a draft Xero invoice. Each a
 | `window_from`, `window_to` | `timestamptz` not null                           | The billed window. Check `invoice_run_window_order`: `window_from < window_to`.                                                                                                                                                                   |
 | `cutoff_at`                | `timestamptz` not null                           | Where the project's next billing window starts, once this run is `created` or `tagged`.                                                                                                                                                           |
 | `status`                   | `invoice_run_status` not null, default `pending` | `pending`, `created`, `failed`, `tagged`.                                                                                                                                                                                                         |
-| `source`                   | `invoice_run_source` not null                    | `scheduled` or `manual`.                                                                                                                                                                                                                          |
+| `source`                   | `invoice_run_source` not null                    | `scheduled`, `manual`, or `reconciled` (a past Xero invoice the reconcile matched to the time it billed; see 4d).                                                                                                                                 |
 | `xero_invoice_id`          | `uuid`                                           | The draft Xero created. No FK (see 4a). Unique (`invoice_run_xero_invoice_id_key`), several nulls allowed. Check `invoice_run_created_has_invoice`: set when `status` is `created` or `tagged`.                                                   |
 | `xero_invoice_number`      | `text`                                           | Unique ignoring case (index `invoice_run_xero_invoice_number_upper_key` on `upper(xero_invoice_number)`, as the app compares numbers); several nulls allowed. Check `invoice_run_created_has_number`: set when `status` is `created` or `tagged`. |
 | `total_gbp`                | `numeric(14,2)` not null                         | What the run billed.                                                                                                                                                                                                                              |
@@ -68,6 +68,23 @@ Index on the ledger's lookups: `invoice_run_project_cutoff_at_idx` on `invoice_r
 | `duration_seconds` | `integer` not null                                      | The duration billed. Check `invoice_run_entry_duration_positive`: greater than 0.                                  |
 | `tag_status`       | `invoice_entry_tag_status` not null, default `untagged` | `untagged`, `tagged`, `failed`: whether the invoice tag reached Solidtime.                                         |
 | `tag_error`        | `text`                                                  | Why tagging failed.                                                                                                |
+
+**`reconcile_decision`**: a director's answer for a past Xero invoice the reconcile could not match. One per invoice.
+
+| Column                     | Type                                | Notes                                                                                                                                                                                                                        |
+| -------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `xero_invoice_id`          | `uuid` PK                           | FK `xero_invoice.invoice_id`, `ON DELETE CASCADE`: the decision goes with its invoice (an exception to 4a, see there).                                                                                                       |
+| `kind`                     | `reconcile_decision_kind` not null  | `window` (claims the time entries starting within the dates), `lump_sum` (keeps the invoice's own window whatever its figures), `skip` (billed no tracked time).                                                             |
+| `window_from`, `window_to` | `date`                              | London dates, both inclusive. Check `reconcile_decision_window_dates`: both set when `kind` is `window`, both null otherwise. Check `reconcile_decision_window_order`: `window_from <= window_to` (a single day is allowed). |
+| `decided_by`               | `text`                              | FK `user.id`, `ON DELETE SET NULL`: the decision outlives the director who made it.                                                                                                                                          |
+| `decided_at`               | `timestamptz` not null, default now | A `reconciled` run recorded before this time is rebuilt, with those of later invoices under the code.                                                                                                                        |
+
+**Reconcile columns on the Xero invoice caches:**
+
+| Column                        | Type          | Notes                                                                                                                                                   |
+| ----------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `xero_invoice.sent_at`        | `timestamptz` | When Xero last recorded the invoice as sent, read from its history; null until then. The sync never overwrites it. Closes the invoice's billing window. |
+| `xero_invoice_line.item_code` | `text`        | The Xero item the line bills; null for a free-text line. Tells a day-rate line from any other.                                                          |
 
 **`xero_item`**: Xero's inventory items, cached by the sync so an invoice line can name an item and its price.
 
@@ -102,6 +119,8 @@ The ledger links to three things the app does not own, and none of those links i
 - `invoice_run.xero_invoice_id` to `xero_invoice.invoice_id`: the run records the invoice when `POST /Invoices` returns, and the invoice cache only has it after the next sync.
 - `project.xero_item_code` to `xero_item.code`: the sync replaces the whole items cache on every run, and a code can move between items or vanish from Xero.
 
+One link into a cache is a foreign key, on purpose: `reconcile_decision.xero_invoice_id` to `xero_invoice.invoice_id`, `ON DELETE CASCADE`. A decision only means something for an invoice the app has synced, and the sync only upserts `xero_invoice` rows (it replaces an invoice's lines, never the invoice), so the cascade fires only when an invoice is deleted outright, and then its decision has nothing left to answer for.
+
 ### 4b. Run status is a workflow state
 
 `invoice_run.status` is a column, although statuses that follow from other rows are not. It records how far a run got: the create step sets `created` once Xero returns the draft, and the tag step sets `tagged` once the time entries carry the invoice tag. A run that fails is set to `failed` with the reason in `error`, and its entries are removed so the time can be billed again.
@@ -109,3 +128,9 @@ The ledger links to three things the app does not own, and none of those links i
 ### 4c. The items cache is replaced, not merged
 
 Xero returns every item on each request, so the sync deletes all `xero_item` rows and inserts what Xero sent, in one transaction. Merging by `item_id` would break the unique `code` whenever two items swap codes or a new item takes the code of a renamed one.
+
+### 4d. Past invoices enter the ledger as `reconciled` runs
+
+Invoices raised in Xero before the app, or outside it, are matched to the time entries they billed and recorded once as `invoice_run` rows with `source` `reconciled`, so the ledger stops that time being billed again. A director's `reconcile_decision` settles an invoice the matching could not. Because `xero_invoice_number` is unique, and the reconcile compares numbers case-insensitively, an invoice is never recorded when the ledger holds its number for another invoice, or when another invoice in Xero under the code has the same number. It stays flagged, and the preview starts after it.
+
+Time logged late is never billed from past invoices' time: not at or before the latest `cutoff_at` of a `reconciled` run that ends by the `window_from` of the app's first run, nor inside the window (`window_from`, `cutoff_at`] of a `reconciled` run that ends after it. Unbilled time there is time no past invoice matched: it may have been written off, billed as a lump sum or settled by a decision, so the app never bills it on its own. Late time in the app's own windows is still billed, even when a later past invoice was reconciled after them.

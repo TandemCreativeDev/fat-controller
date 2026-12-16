@@ -1,0 +1,590 @@
+import { describe, expect, it } from "vitest"
+
+import {
+  reconcile,
+  reconcileDecided,
+  type Decision,
+  type ReconcileEntry,
+  type ReconcileInput,
+  type ReconcileInvoice,
+  type ReconcileLine,
+  type ReconcileResult,
+} from "./reconcile"
+
+const day = (d: number, hour: number) =>
+  new Date(Date.UTC(2025, 2, d, hour, 0, 0))
+
+const HOUR = 3600
+
+/** One entry per whole day of seven hours, starting on the given March date. */
+function days(prefix: string, first: number, count: number): ReconcileEntry[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `${prefix}-${first + i}`,
+    start: day(first + i, 9),
+    seconds: 7 * HOUR,
+    userId: "u1",
+    billable: true,
+  }))
+}
+
+const dayLine = (code: string, quantity: string): ReconcileLine => ({
+  itemCode: code,
+  description: "Development",
+  days: quantity,
+})
+
+const text = (description: string): ReconcileLine => ({
+  itemCode: null,
+  description,
+  days: null,
+})
+
+function sent(
+  number: string,
+  d: number,
+  ...lines: ReconcileLine[]
+): ReconcileInvoice {
+  return {
+    id: `id-${number}`,
+    number,
+    status: "AUTHORISED",
+    date: `2025-03-${String(d).padStart(2, "0")}`,
+    sentAt: day(d, 17),
+    lines,
+  }
+}
+
+const input = (over: Partial<ReconcileInput>): ReconcileInput => ({
+  project: {
+    itemCode: "DEV-DAY",
+    hoursPerDay: "7",
+    rounding: "0.25",
+    split: "single",
+  },
+  invoices: [],
+  entries: [],
+  ledgerEntryIds: new Set(),
+  catalogue: [],
+  ...over,
+})
+
+const forNumber = (results: ReconcileResult[], number: string) =>
+  results.find((r) => r.number === number)!
+
+describe("reconcile", () => {
+  it("matches arrears invoices in the order they were sent, giving each entry to one", () => {
+    const entries = days("e", 3, 15)
+    const results = reconcile(
+      input({
+        entries,
+        invoices: [
+          sent("99-901-I03", 21, dayLine("DEV-DAY", "3")),
+          sent("99-901-I01", 7, dayLine("DEV-DAY", "5.25")),
+          sent("99-901-I02", 14, dayLine("DEV-DAY", "7")),
+        ],
+      })
+    )
+
+    expect(results.map((r) => [r.number, r.outcome, r.pattern])).toEqual([
+      ["99-901-I01", "matched", "arrears"],
+      ["99-901-I02", "matched", "arrears"],
+      ["99-901-I03", "matched", "arrears"],
+    ])
+    const assigned = results.flatMap((r) => r.entryIds)
+    expect(new Set(assigned).size).toBe(entries.length)
+    expect(assigned).toHaveLength(entries.length)
+  })
+
+  it("flags a days mismatch with both figures, and the next window starts after it", () => {
+    const results = reconcile(
+      input({
+        entries: days("e", 3, 10),
+        invoices: [
+          sent("99-901-I01", 7, dayLine("DEV-DAY", "5.30")),
+          sent("99-901-I02", 14, dayLine("DEV-DAY", "5")),
+        ],
+      })
+    )
+
+    const [first, second] = results
+    expect(first).toMatchObject({
+      outcome: "flagged",
+      reason: "days differ",
+      figure: { invoiced: "5.3000", tracked: "5.0000", difference: "0.3000" },
+      entryIds: [],
+    })
+    expect(second.outcome).toBe("matched")
+    expect(second.windowFrom).toEqual(day(7, 17))
+    expect(second.entryIds).not.toContain("e-3")
+    expect(second.entryIds).not.toContain("e-7")
+  })
+
+  it("accepts a difference of one rounding increment", () => {
+    const [result] = reconcile(
+      input({
+        entries: days("e", 3, 5),
+        invoices: [sent("99-901-I01", 7, dayLine("DEV-DAY", "5.25"))],
+      })
+    )
+    expect(result.outcome).toBe("matched")
+  })
+
+  it("tells lump sum, hosting, voided and mixed invoices apart", () => {
+    const entries = [
+      ...days("d", 3, 5),
+      {
+        id: "a-5",
+        start: day(5, 12),
+        seconds: 7 * HOUR,
+        userId: "u2",
+        billable: true,
+      },
+    ]
+    const results = reconcile(
+      input({
+        entries,
+        invoices: [
+          sent("99-901-I01", 4, text("Milestone deposit")),
+          sent("99-901-I02", 9, {
+            itemCode: "HOSTING",
+            description: "Annual hosting",
+            days: null,
+          }),
+          {
+            ...sent("99-901-I03", 10, dayLine("DEV-DAY", "1")),
+            status: "VOIDED",
+          },
+          sent(
+            "99-901-I04",
+            12,
+            dayLine("DEV-DAY", "4"),
+            dayLine("DEV-DAY", "0"),
+            text("Milestone deposit")
+          ),
+        ],
+      })
+    )
+
+    expect(results[0]).toMatchObject({
+      outcome: "matched",
+      pattern: "lump_sum",
+    })
+    expect(results[0].entryIds).toHaveLength(2)
+    expect(results[1]).toMatchObject({
+      outcome: "skipped",
+      reason: "hosting invoice",
+    })
+    expect(results[2].outcome).toBe("skipped")
+    expect(results[3]).toMatchObject({ outcome: "matched", pattern: "mixed" })
+    expect(results[3].entryIds).toHaveLength(4)
+    expect(results[3].windowFrom).toEqual(day(4, 17))
+  })
+
+  it.each(["DRAFT", "SUBMITTED", "VOIDED", "DELETED"])(
+    "ignores a %s invoice and closes no window",
+    (status) => {
+      const results = reconcile(
+        input({
+          entries: days("e", 3, 4),
+          invoices: [
+            { ...sent("99-901-I01", 5, dayLine("DEV-DAY", "9")), status },
+            sent("99-901-I02", 8, dayLine("DEV-DAY", "4")),
+          ],
+        })
+      )
+      expect(results[0]).toMatchObject({
+        outcome: "skipped",
+        reason: `status ${status} bills nothing`,
+      })
+      expect(results[1].outcome).toBe("matched")
+      expect(results[1].windowFrom).toBeNull()
+    }
+  )
+
+  it("explains an empty window and an item that is not a day-rate item", () => {
+    const results = reconcile(
+      input({
+        entries: days("e", 10, 2),
+        invoices: [
+          sent("99-901-I01", 5, dayLine("DEV-DAY", "1")),
+          sent(
+            "99-901-I02",
+            12,
+            dayLine("DEV-DAY", "2"),
+            dayLine("OTHER", "1")
+          ),
+        ],
+      })
+    )
+    expect(results[0]).toMatchObject({
+      outcome: "flagged",
+      reason: "no entries in the window",
+    })
+    expect(results[1]).toMatchObject({
+      outcome: "flagged",
+      reason: "item is not a day-rate item: OTHER",
+    })
+  })
+
+  it("falls back to the end of the invoice date in London when nothing records a send", () => {
+    const [result] = reconcile(
+      input({
+        entries: days("e", 3, 2),
+        invoices: [
+          {
+            id: "i1",
+            number: "99-901-I01",
+            status: "PAID",
+            date: "2025-03-04",
+            sentAt: null,
+            lines: [
+              { itemCode: "DEV-DAY", description: null, days: null },
+              text("Support retainer"),
+            ],
+          },
+        ],
+      })
+    )
+    expect(result).toMatchObject({
+      outcome: "flagged",
+      figure: { invoiced: "0.0000", tracked: "2.0000" },
+    })
+    expect(result.windowTo).toEqual(new Date("2025-03-04T23:59:59.999Z"))
+  })
+
+  it("puts the fallback at the end of the London day in summer time", () => {
+    const [result] = reconcile(
+      input({
+        invoices: [
+          {
+            id: "i1",
+            number: "99-901-I01",
+            status: "PAID",
+            date: "2025-07-01",
+            sentAt: null,
+            lines: [text("Retainer")],
+          },
+        ],
+      })
+    )
+    expect(result.windowTo).toEqual(new Date("2025-07-01T22:59:59.999Z"))
+  })
+
+  it("claims entries from every Solidtime project mapped to the code", () => {
+    const [result] = reconcile(
+      input({
+        entries: [...days("site", 3, 3), ...days("app", 6, 2)],
+        invoices: [sent("99-901-I01", 7, dayLine("DEV-DAY", "5"))],
+      })
+    )
+    expect(result.outcome).toBe("matched")
+    expect(result.entryIds).toHaveLength(5)
+    expect(result.figure?.tracked).toBe("5.0000")
+  })
+
+  it("claims an entry that is not billable like any other", () => {
+    const entries = days("e", 3, 3)
+    entries[1] = { ...entries[1], billable: false }
+    const [result] = reconcile(
+      input({
+        entries,
+        invoices: [sent("99-901-I01", 7, dayLine("DEV-DAY", "3"))],
+      })
+    )
+    expect(result.outcome).toBe("matched")
+    expect(result.entryIds).toContain("e-4")
+    expect(result.figure?.tracked).toBe("3.0000")
+  })
+
+  it("leaves out entries the ledger already holds, running timers and empty entries", () => {
+    const running: ReconcileEntry = {
+      id: "running",
+      start: day(6, 9),
+      seconds: null,
+      userId: "u1",
+      billable: true,
+    }
+    const empty: ReconcileEntry = { ...running, id: "empty", seconds: 0 }
+    const [result] = reconcile(
+      input({
+        entries: [...days("e", 3, 5), running, empty],
+        ledgerEntryIds: new Set(["e-3", "e-4"]),
+        invoices: [sent("99-901-I01", 8, dayLine("DEV-DAY", "3"))],
+      })
+    )
+    expect(result.outcome).toBe("matched")
+    expect(result.entryIds.sort()).toEqual(["e-5", "e-6", "e-7"])
+  })
+
+  it("starts the window after an invoice the app created", () => {
+    const results = reconcile(
+      input({
+        entries: days("e", 3, 6),
+        ledgerEntryIds: new Set(["e-3", "e-4", "e-5"]),
+        invoices: [
+          {
+            ...sent("99-901-I01", 20, dayLine("DEV-DAY", "3")),
+            recordedCutoff: day(5, 17),
+          },
+          sent("99-901-I02", 9, dayLine("DEV-DAY", "3")),
+        ],
+      })
+    )
+    expect(results.map((r) => [r.number, r.outcome])).toEqual([
+      ["99-901-I01", "recorded"],
+      ["99-901-I02", "matched"],
+    ])
+    expect(results[1].entryIds).toEqual(["e-6", "e-7", "e-8"])
+  })
+
+  describe("which lines bill days", () => {
+    it.each([
+      [
+        "hosting item",
+        { itemCode: "HOSTING", description: "Annual plan", days: null },
+        "skipped",
+      ],
+      ["free text mentioning hosting", text("Website hosting"), "skipped"],
+      ["domain registration line", text("Domain Registration"), "skipped"],
+      [
+        "renewal item",
+        { itemCode: "RENEW", description: "Annual renewal", days: null },
+        "skipped",
+      ],
+      [
+        "day-rate line mentioning hosting",
+        { itemCode: "DEV-DAY", description: "Hosting migration", days: "3" },
+        "matched",
+      ],
+      [
+        "day-rate line mentioning a renewal",
+        {
+          itemCode: "DEV-DAY",
+          description: "Contract renewal work",
+          days: "3",
+        },
+        "matched",
+      ],
+      [
+        "day-rate line mentioning a domain",
+        { itemCode: "DEV-DAY", description: "Domain migration", days: "3" },
+        "matched",
+      ],
+    ] satisfies [string, ReconcileLine, string][])("%s", (_, line, outcome) => {
+      const [result] = reconcile(
+        input({
+          entries: days("e", 3, 3),
+          invoices: [sent("99-901-I01", 7, line)],
+        })
+      )
+      expect(result.outcome).toBe(outcome)
+    })
+
+    it("skips hosting and domain free-text lines together", () => {
+      const [result] = reconcile(
+        input({
+          entries: days("e", 3, 3),
+          invoices: [
+            sent(
+              "99-901-I01",
+              7,
+              text("Monthly Hosting Fee"),
+              text("Domain Registration")
+            ),
+          ],
+        })
+      )
+      expect(result).toMatchObject({
+        outcome: "skipped",
+        reason: "hosting invoice",
+      })
+    })
+
+    it("skips an invoice with neither a day-rate item nor free text", () => {
+      const [result] = reconcile(
+        input({
+          entries: days("e", 3, 3),
+          catalogue: [{ code: "WIDGET", name: "Widget" }],
+          invoices: [
+            sent("99-901-I01", 7, {
+              itemCode: "WIDGET",
+              description: "Widget",
+              days: "1",
+            }),
+          ],
+        })
+      )
+      expect(result).toMatchObject({
+        outcome: "skipped",
+        reason: "no day-rate item or free-text line",
+      })
+    })
+
+    const catalogue = [
+      { code: "DEV-2024", name: "Developer Day 2024" },
+      { code: "ADM-2024", name: "Admin Day 2024" },
+      { code: "DOMAIN", name: "Domain renewal" },
+    ]
+    const priced = (code: string, quantity: string): ReconcileLine => ({
+      itemCode: code,
+      description: "Day",
+      days: quantity,
+    })
+
+    it.each([
+      [
+        "an older-year item matches on days",
+        [priced("DEV-2024", "3")],
+        "matched",
+      ],
+      ["the mapped item matches on days", [priced("DEV-DAY", "3")], "matched"],
+      [
+        "a code mentioning a day outside the catalogue",
+        [priced("DEVDAY-2023", "3")],
+        "matched",
+      ],
+      [
+        "old and current items are summed",
+        [priced("DEV-2024", "1"), priced("DEV-DAY", "2")],
+        "matched",
+      ],
+      [
+        "an item gone from the catalogue is judged by its description",
+        [{ itemCode: "DV-2022", description: "Developer Day 2022", days: "3" }],
+        "matched",
+      ],
+      [
+        "a catalogued item is judged by its name, not the line",
+        [
+          {
+            itemCode: "DOMAIN",
+            description: "Renewal for 365 days",
+            days: "1",
+          },
+        ],
+        "skipped",
+      ],
+      [
+        "older days outside the tolerance",
+        [priced("DEV-2024", "3.5")],
+        "flagged",
+      ],
+      [
+        "admin and developer days are compared as one total",
+        [priced("DEV-2024", "2"), priced("ADM-2024", "1")],
+        "matched",
+      ],
+      [
+        "a total too high is flagged",
+        [priced("DEV-2024", "2"), priced("ADM-2024", "2")],
+        "flagged",
+      ],
+      [
+        "another sold item alone is skipped",
+        [priced("DOMAIN", "1")],
+        "skipped",
+      ],
+    ] satisfies [string, ReconcileLine[], string][])(
+      "%s",
+      (_, lines, outcome) => {
+        const [result] = reconcile(
+          input({
+            entries: days("d", 3, 3),
+            catalogue,
+            invoices: [sent("99-901-I01", 6, ...lines)],
+          })
+        )
+        expect(result.outcome).toBe(outcome)
+        if (outcome === "matched") expect(result.entryIds).toHaveLength(3)
+      }
+    )
+  })
+})
+
+describe("reconcileDecided", () => {
+  const decidedInput = () =>
+    input({
+      entries: days("e", 3, 10),
+      invoices: [
+        sent("99-901-I01", 7, dayLine("DEV-DAY", "9")),
+        sent("99-901-I02", 14, dayLine("DEV-DAY", "5")),
+      ],
+    })
+  const decide = (number: string, decision: Decision) =>
+    new Map([[`id-${number}`, decision]])
+
+  it("is reconcile without decisions", () => {
+    const got = reconcileDecided(decidedInput(), new Map())
+    expect(got).toEqual(reconcile(decidedInput()))
+    expect(got[0].outcome).toBe("flagged")
+  })
+
+  it("lets a lump sum keep its own window", () => {
+    const results = reconcileDecided(
+      decidedInput(),
+      decide("99-901-I01", { kind: "lump_sum", from: null, to: null })
+    )
+    expect(results[0]).toMatchObject({
+      outcome: "resolved",
+      decision: "lump_sum",
+    })
+    expect(results[0].entryIds).toHaveLength(5)
+    expect(results[1]).toMatchObject({ outcome: "matched" })
+    expect(results[1].entryIds).toHaveLength(5)
+  })
+
+  it("leaves a skipped invoice's time to the next invoice", () => {
+    const results = reconcileDecided(
+      decidedInput(),
+      decide("99-901-I01", { kind: "skip", from: null, to: null })
+    )
+    expect(results[0]).toMatchObject({ outcome: "resolved", entryIds: [] })
+    expect(results[1]).toMatchObject({ outcome: "flagged", entryIds: [] })
+    expect(results[1].figure).toMatchObject({
+      invoiced: "5.0000",
+      tracked: "10.0000",
+    })
+  })
+
+  it("lets a window claim entries the next invoice then leaves out", () => {
+    const results = reconcileDecided(
+      decidedInput(),
+      decide("99-901-I01", {
+        kind: "window",
+        from: "2025-03-03",
+        to: "2025-03-07",
+      })
+    )
+    expect(results[0]).toMatchObject({
+      outcome: "resolved",
+      decision: "window",
+    })
+    expect(results[0].entryIds).toHaveLength(5)
+    expect(results[1].outcome).toBe("matched")
+    expect(results[1].entryIds).toHaveLength(5)
+    expect(results[1].entryIds).not.toContain("e-3")
+  })
+
+  it("counts both ends of a window as London days", () => {
+    const results = reconcileDecided(
+      decidedInput(),
+      decide("99-901-I01", {
+        kind: "window",
+        from: "2025-03-04",
+        to: "2025-03-05",
+      })
+    )
+    expect(results[0].entryIds).toEqual(["e-4", "e-5"])
+  })
+
+  it("takes a lump sum on an invoice that already matched as it is", () => {
+    const results = reconcileDecided(
+      input({
+        entries: days("e", 3, 5),
+        invoices: [sent("99-901-I01", 7, dayLine("DEV-DAY", "5"))],
+      }),
+      decide("99-901-I01", { kind: "lump_sum", from: null, to: null })
+    )
+    expect(forNumber(results, "99-901-I01").outcome).toBe("matched")
+  })
+})

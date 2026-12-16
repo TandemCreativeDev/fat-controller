@@ -12,6 +12,7 @@ import {
   isNull,
   lte,
   max,
+  not,
   or,
   sql,
 } from "drizzle-orm"
@@ -29,12 +30,11 @@ import {
   solidtimeTimeEntry,
   syncCursor,
   syncRun,
-  vForecastSalesInvoice,
   xeroConnection,
   xeroInvoice,
   xeroItem,
 } from "@/db/schema"
-import { addDays, londonDate } from "@/lib/forecast"
+import { londonDate } from "@/lib/forecast"
 import {
   dueDate as dueDateOf,
   groupSeconds,
@@ -47,9 +47,15 @@ import {
   TagTemplateError,
   difference,
 } from "@/lib/invoice"
+import {
+  markCreated,
+  markFailed,
+  settlePendingRuns,
+  withInvoiceLease,
+} from "@/lib/invoice-ledger"
+import { applyReconcileLocked, reconcileReport } from "@/lib/reconcile-store"
 import { getSettings } from "@/lib/settings-store"
 import { londonMidnight } from "@/lib/solidtime/records"
-import { withInvoiceLease } from "@/lib/invoice-lease"
 import { retagRunLocked, type RetagResult } from "@/lib/solidtime/tags"
 import {
   getItem,
@@ -82,6 +88,12 @@ export type ProblemKind =
 
 export type Problem = { kind: ProblemKind; message: string }
 
+export type Warning = {
+  kind: "flagged_invoices"
+  count: number
+  message: string
+}
+
 export type PreviewLine = {
   description: string
   seconds: number
@@ -107,20 +119,12 @@ export type InvoicePreview = {
   solidtimeTotalGbp: string | null
   differenceGbp: string | null
   entries: { id: string; seconds: number }[]
+  warnings: Warning[]
   problems: Problem[]
   fingerprint: string
 }
 
 const rawRateSchema = z.looseObject({ billable_rate: z.number().nullish() })
-
-const isLive = (status: string) => status !== "DELETED" && status !== "VOIDED"
-
-/** The instant just before the next London day starts. */
-const endOfLondonDay = (date: string) =>
-  new Date(londonMidnight(addDays(date, 1)).getTime() - MS)
-
-/** Xero invoices the ledger holds, by id (or by number while a run is pending): their run's exact cutoff counts, not the end of their day. */
-const notInLedger = sql`not exists (select 1 from invoice_run r where r.xero_invoice_id = ${vForecastSalesInvoice.invoiceId} or (r.xero_invoice_id is null and upper(r.xero_invoice_number) = upper(${vForecastSalesInvoice.invoiceNumber})))`
 
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
 
@@ -195,7 +199,7 @@ export async function previewInvoice(
     [connection],
     [item],
     [lastRun],
-    [lastInvoice],
+    unrecorded,
     xeroNumbers,
     runNumbers,
     syncedAt,
@@ -216,17 +220,9 @@ export async function previewInvoice(
           inArray(invoiceRun.status, ["created", "tagged"])
         )
       ),
-    prefix
-      ? db
-          .select({ date: max(vForecastSalesInvoice.invoiceDate) })
-          .from(vForecastSalesInvoice)
-          .where(
-            and(
-              sql`starts_with(${vForecastSalesInvoice.invoiceNumber}, ${prefix})`,
-              notInLedger
-            )
-          )
-      : Promise.resolve([{ date: null }]),
+    reconcileReport(projectId).then((r) =>
+      r.flatMap((p) => p.rows).filter((row) => !row.recorded)
+    ),
     prefix
       ? db
           .select({
@@ -245,9 +241,17 @@ export async function previewInvoice(
     lastCompleteSync(),
   ])
 
+  const flagged = unrecorded.filter((row) => row.outcome === "flagged")
+  // A matched invoice the reconcile has yet to record still billed its entries.
+  const billedByReconcile = new Set(
+    unrecorded
+      .filter((row) => row.outcome === "matched" || row.outcome === "resolved")
+      .flatMap((row) => row.entryIds)
+  )
   const fromRun = lastRun?.at ?? null
-  const fromInvoice = lastInvoice?.date
-    ? endOfLondonDay(lastInvoice.date)
+  // An invoice that could not be matched has no run, so its own sent time stands in.
+  const fromInvoice = flagged.length
+    ? new Date(Math.max(...flagged.map((f) => f.sentAt.getTime())))
     : null
   const startDate = settings.forecast_start_date
   const previous =
@@ -260,20 +264,59 @@ export async function previewInvoice(
   const cutoff = previous ?? startCutoff
 
   // Time logged after an invoice passed goes on the next one, back to the
-  // forecast start: up to an invoice outside the ledger is history that invoice
-  // may have billed.
-  const lateFloor =
-    fromInvoice && fromInvoice > startCutoff ? fromInvoice : startCutoff
+  // forecast start. Up to a flagged invoice, and up to the last past invoice
+  // the reconcile recorded before the app's first run, is history an invoice
+  // the app did not make may have billed or left out on purpose; so is the
+  // window of a past invoice recorded after it.
+  const runWindows = await db
+    .select({
+      source: invoiceRun.source,
+      windowFrom: invoiceRun.windowFrom,
+      cutoffAt: invoiceRun.cutoffAt,
+    })
+    .from(invoiceRun)
+    .where(
+      and(
+        eq(invoiceRun.projectId, projectId),
+        inArray(invoiceRun.status, ["created", "tagged"])
+      )
+    )
+  const appFrom = runWindows
+    .filter((r) => r.source !== "reconciled")
+    .reduce<Date | null>(
+      (min, r) => (min && min <= r.windowFrom ? min : r.windowFrom),
+      null
+    )
+  const reconciled = runWindows.filter((r) => r.source === "reconciled")
+  const lateFloor = new Date(
+    Math.max(
+      startCutoff.getTime(),
+      fromInvoice?.getTime() ?? 0,
+      ...reconciled
+        .filter((r) => !appFrom || r.cutoffAt <= appFrom)
+        .map((r) => r.cutoffAt.getTime())
+    )
+  )
   const loggedLate = and(
     gt(solidtimeTimeEntry.start, lateFloor),
-    isNotNull(solidtimeTimeEntry.end)
+    isNotNull(solidtimeTimeEntry.end),
+    ...reconciled
+      .filter((r) => appFrom && r.cutoffAt > appFrom)
+      .map((r) =>
+        not(
+          and(
+            gt(solidtimeTimeEntry.start, r.windowFrom),
+            lte(solidtimeTimeEntry.start, r.cutoffAt)
+          )!
+        )
+      )
   )
   const inWindow = and(
     inArray(solidtimeTimeEntry.projectId, solidtimeIds),
     or(gt(solidtimeTimeEntry.start, cutoff), loggedLate),
     lte(solidtimeTimeEntry.start, until)
   )
-  const [entryRows, running, members, stProjects] = solidtimeIds.length
+  const [windowRows, running, members, stProjects] = solidtimeIds.length
     ? await Promise.all([
         db
           .select({
@@ -309,6 +352,8 @@ export async function previewInvoice(
           .where(inArray(solidtimeProject.id, solidtimeIds)),
       ])
     : [[], [], [], []]
+
+  const entryRows = windowRows.filter((e) => !billedByReconcile.has(e.id))
 
   // A first invoice's window opens just before its earliest entry, so its tag starts on that day.
   const earliest = entryRows.reduce<Date | null>(
@@ -409,6 +454,13 @@ export async function previewInvoice(
     }))
   )
 
+  const warnings: Warning[] = []
+  if (flagged.length > 0)
+    warnings.push({
+      kind: "flagged_invoices",
+      count: flagged.length,
+      message: `${flagged.length} ${flagged.length === 1 ? "invoice" : "invoices"} under this code could not be matched to time entries, so ${flagged.length === 1 ? "its time is" : "their time is"} not in the ledger.`,
+    })
   const body = {
     projectId,
     projectName: proj.name,
@@ -434,6 +486,7 @@ export async function previewInvoice(
         ? null
         : difference(priced.totalGbp, solidtimeTotalGbp),
     entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
+    warnings,
     problems,
   }
   const fingerprint = createHash("sha256")
@@ -471,51 +524,6 @@ const refuse = (
   runId?: string
 ): CreateResult => ({ ok: false, reason, message, runId })
 
-async function markFailed(runId: string, error: string) {
-  await db.transaction(async (tx) => {
-    await tx
-      .update(invoiceRun)
-      .set({ status: "failed", error, xeroInvoiceNumber: null })
-      .where(eq(invoiceRun.id, runId))
-    await tx.delete(invoiceRunEntry).where(eq(invoiceRunEntry.runId, runId))
-  })
-}
-
-async function markCreated(runId: string, xeroId: string, number: string) {
-  await db
-    .update(invoiceRun)
-    .set({
-      status: "created",
-      xeroInvoiceId: xeroId,
-      xeroInvoiceNumber: number,
-      error: null,
-    })
-    .where(eq(invoiceRun.id, runId))
-}
-
-/** A pending run's invoice exists in Xero or it doesn't: look it up by the number it was sent with, and tag a found one's entries. */
-async function settlePendingRuns() {
-  const pending = await db
-    .select({ id: invoiceRun.id, number: invoiceRun.xeroInvoiceNumber })
-    .from(invoiceRun)
-    .where(eq(invoiceRun.status, "pending"))
-  for (const run of pending) {
-    const number = run.number!
-    const live = (await listInvoicesByNumberPrefix(number)).find(
-      (i) =>
-        i.number?.toLowerCase() === number.toLowerCase() && isLive(i.status)
-    )
-    if (live) {
-      await markCreated(run.id, live.id, live.number ?? number)
-      await retagRunLocked(run.id).catch(() => undefined)
-    } else
-      await markFailed(
-        run.id,
-        "Left pending, and no invoice with this number exists in Xero."
-      )
-  }
-}
-
 async function createLocked(
   projectId: string,
   until: Date,
@@ -523,6 +531,7 @@ async function createLocked(
   actor: Actor
 ): Promise<CreateResult> {
   await settlePendingRuns()
+  await applyReconcileLocked()
 
   const preview = await previewInvoice(projectId, until)
   if (preview.fingerprint !== fingerprint)
@@ -640,10 +649,8 @@ export async function createInvoice(
   fingerprint: string,
   actor: Actor
 ): Promise<CreateResult> {
-  const leased = await withInvoiceLease(() =>
+  const held = await withInvoiceLease(() =>
     createLocked(projectId, until, fingerprint, actor)
   )
-  return leased.held
-    ? leased.value
-    : refuse("busy", "Another invoice is being created.")
+  return held ? held.value : refuse("busy", "Another invoice is being created.")
 }
