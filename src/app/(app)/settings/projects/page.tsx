@@ -10,6 +10,7 @@ import {
   projectSolidtime,
   solidtimeProject,
   xeroContact,
+  xeroItem,
 } from "@/db/schema"
 import { londonDate } from "@/lib/forecast"
 import { unmappedSolidtime } from "@/lib/forecast-store"
@@ -27,11 +28,16 @@ function ProjectForm({
   row,
   mapped,
   contacts,
+  items,
+  unsold,
   solidtime,
 }: {
   row?: Project
   mapped: string[]
   contacts: Option[]
+  items: Option[]
+  /** Codes of synced Xero items that are not sold, so not offered. */
+  unsold: string[]
   solidtime: SolidtimeOption[]
 }) {
   const ordered = [
@@ -39,6 +45,17 @@ function ProjectForm({
     ...solidtime.filter((o) => !mapped.includes(o.value) && !o.usedBy),
     ...solidtime.filter((o) => !mapped.includes(o.value) && o.usedBy),
   ]
+  const itemCode = row?.xeroItemCode
+  const itemOptions =
+    itemCode && !items.some((i) => i.value === itemCode)
+      ? [
+          ...items,
+          {
+            value: itemCode,
+            label: `${itemCode} (${unsold.includes(itemCode) ? "not sold" : "not in synced items"})`,
+          },
+        ]
+      : items
   return (
     <ActionForm
       action={saveProject}
@@ -127,6 +144,29 @@ function ProjectForm({
                   : ""
               }
             />
+            <SelectField
+              name="xeroItemCode"
+              label="Xero item"
+              hint="Its price must equal the charge rate"
+              defaultValue={row?.xeroItemCode ?? ""}
+              options={[{ value: "", label: "None" }, ...itemOptions]}
+            />
+            <SelectField
+              name="invoiceLineSplit"
+              label="Invoice lines"
+              defaultValue={row?.invoiceLineSplit ?? "single"}
+              options={[
+                { value: "single", label: "One line" },
+                { value: "member", label: "One line per person" },
+              ]}
+            />
+            <Field
+              name="invoiceTagTemplate"
+              label="Tag on billed time"
+              hint="{number} is the invoice number; {start} and {end} are dates. Blank for no tag"
+              defaultValue={row?.invoiceTagTemplate ?? "{number}"}
+              className="sm:col-span-2"
+            />
           </div>
         </FormSection>
         <FormSection
@@ -186,7 +226,7 @@ export default async function ProjectsPage({
   searchParams: Promise<{ id?: string }>
 }) {
   await requireDirector()
-  const [{ id }, projects, maps, contacts, solidtime, unmapped] =
+  const [{ id }, projects, maps, contacts, items, solidtime, unmapped] =
     await Promise.all([
       searchParams,
       db.select().from(project).orderBy(asc(project.code), asc(project.name)),
@@ -195,10 +235,23 @@ export default async function ProjectsPage({
         .select({ id: xeroContact.contactId, name: xeroContact.name })
         .from(xeroContact)
         .orderBy(asc(xeroContact.name)),
+      db.select().from(xeroItem).orderBy(asc(xeroItem.code)),
       db.select().from(solidtimeProject).orderBy(asc(solidtimeProject.name)),
       unmappedSolidtime(),
     ])
   const contactOptions = contacts.map((c) => ({ value: c.id, label: c.name }))
+  const itemOptions = items
+    .filter((i) => i.isSold)
+    .map((i) => ({
+      value: i.code,
+      label: [
+        i.code,
+        i.name,
+        i.salesUnitPrice ? formatPence(i.salesUnitPrice) : "no price",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    }))
   const contactName = new Map(contacts.map((c) => [c.id, c.name]))
   const today = londonDate(new Date())
   const linkedTo = (p: Project) =>
@@ -295,6 +348,8 @@ export default async function ProjectsPage({
               row={row}
               mapped={mapped}
               contacts={contactOptions}
+              items={itemOptions}
+              unsold={items.filter((i) => !i.isSold).map((i) => i.code)}
               solidtime={solidtimeOptions}
             />
             {row && (

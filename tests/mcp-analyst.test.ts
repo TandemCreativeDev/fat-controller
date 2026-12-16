@@ -1,7 +1,15 @@
+import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js"
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
+import { eq } from "drizzle-orm"
 import { Client } from "pg"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
+
+import { db } from "@/db"
+import { solidtimeTimeEntry } from "@/db/schema"
+import { addDays, londonDate } from "@/lib/forecast"
 
 import {
   ALLOWED,
@@ -9,8 +17,10 @@ import {
   SENSITIVE,
   analystRoleSql,
 } from "@/lib/mcp/access"
+import { createServer } from "@/lib/mcp/server"
 import { explainReadOnly, runReadOnly } from "@/lib/mcp/sql"
 import { TEST_DB_URL } from "./global-setup"
+import { addProject, seedBase } from "./invoice-stub"
 
 const admin = new Client({ connectionString: TEST_DB_URL })
 beforeAll(() => admin.connect())
@@ -120,5 +130,65 @@ describe("analyst access", () => {
       "utf8"
     )
     expect(file).toBe(analystRoleSql())
+  })
+})
+
+describe("get_invoicing", () => {
+  it("returns what the Invoices page previews, and makes no outside call", async () => {
+    const { previewInvoice } = await import("@/lib/invoice-store")
+    const fetchSpy = vi.fn()
+    vi.stubGlobal("fetch", fetchSpy)
+    const now = new Date()
+    await seedBase(now)
+    const today = londonDate(now)
+    const { projectId, entryId } = await addProject({
+      code: "99-601",
+      name: "Analyst example",
+      anchor: today,
+      entryStart: new Date(`${addDays(today, -1)}T09:00:00Z`),
+    })
+    const [entry] = await db
+      .select()
+      .from(solidtimeTimeEntry)
+      .where(eq(solidtimeTimeEntry.id, entryId))
+    await db.insert(solidtimeTimeEntry).values({
+      ...entry,
+      id: randomUUID(),
+      start: new Date(`${addDays(today, -1)}T13:00:00Z`),
+      end: null,
+      durationSeconds: 0,
+    })
+
+    const client = new McpClient({ name: "invoicing", version: "1" })
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    const server = createServer({
+      userId: "invoicing",
+      name: "Invoicing",
+      clientId: null,
+    })
+    await Promise.all([server.connect(a), client.connect(b)])
+    const res = await client.callTool({ name: "get_invoicing", arguments: {} })
+    await client.close()
+    const text = (res.content as { type: string; text: string }[])[0].text
+    const data = JSON.parse(text)
+    const expected = await previewInvoice(
+      projectId,
+      new Date(data.projects[0].until)
+    )
+
+    expect(data.projects).toHaveLength(1)
+    expect(data.projects[0].nextInvoiceDate).toBe(today)
+    expect(data.projects[0].preview.lines).toEqual(expected.lines)
+    expect(data.projects[0].preview.totalGbp).toBe(expected.totalGbp)
+    expect(expected.lines.length).toBeGreaterThan(0)
+    expect(data.projects[0].preview.warnings).toEqual(expected.warnings)
+    expect(data.projects[0].preview.warnings).toContainEqual(
+      expect.objectContaining({
+        kind: "timer_running",
+        message: expect.stringContaining("Alice Example"),
+      })
+    )
+    expect(fetchSpy).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
   })
 })

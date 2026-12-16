@@ -22,6 +22,7 @@ import { z } from "zod"
 import { db } from "@/db"
 import {
   invoiceRun,
+  invoiceRunDeferredEntry,
   invoiceRunEntry,
   project,
   projectSolidtime,
@@ -35,6 +36,7 @@ import {
   xeroItem,
 } from "@/db/schema"
 import { londonDate } from "@/lib/forecast"
+import { formatAsOf } from "@/lib/format"
 import {
   dueDate as dueDateOf,
   groupSeconds,
@@ -81,18 +83,23 @@ export type ProblemKind =
   | "item_not_in_xero"
   | "item_not_sold"
   | "item_price_differs"
-  | "timer_running"
   | "no_entries"
   | "sync_stale"
   | "invalid_tag_template"
 
 export type Problem = { kind: ProblemKind; message: string }
 
-export type Warning = {
-  kind: "flagged_invoices"
-  count: number
-  message: string
+export type RunningTimer = {
+  entryId: string
+  userId: string
+  name: string
+  /** When the timer started, as an ISO instant. */
+  since: string
 }
+
+export type Warning =
+  | { kind: "flagged_invoices"; count: number; message: string }
+  | { kind: "timer_running"; timers: RunningTimer[]; message: string }
 
 export type PreviewLine = {
   description: string
@@ -119,6 +126,8 @@ export type InvoicePreview = {
   solidtimeTotalGbp: string | null
   differenceGbp: string | null
   entries: { id: string; seconds: number }[]
+  /** How many of the entries started before the window: timers an earlier run left running, and time logged late. */
+  carriedOver: number
   warnings: Warning[]
   problems: Problem[]
   fingerprint: string
@@ -127,6 +136,10 @@ export type InvoicePreview = {
 const rawRateSchema = z.looseObject({ billable_rate: z.number().nullish() })
 
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
+
+/** Entries a created run of the project left out because their timer was running. */
+const deferred = (projectId: string) =>
+  sql`exists (select 1 from invoice_run_deferred_entry d join invoice_run r on r.id = d.run_id where d.time_entry_id = ${solidtimeTimeEntry.id} and r.project_id = ${projectId} and r.status in ('created', 'tagged'))`
 
 /** The numbers the ledger holds for the project, which stay taken even if Xero later deletes the invoice. */
 const ledgerNumbers = (projectId: string) =>
@@ -145,7 +158,7 @@ const ledgerNumbers = (projectId: string) =>
     )
 
 /** The newest finish of the syncs a preview depends on: Xero invoices and Solidtime time. */
-async function lastCompleteSync(): Promise<Date | null> {
+export async function lastCompleteSync(): Promise<Date | null> {
   const [[invoices], [solidtime]] = await Promise.all([
     db
       .select({ at: syncCursor.lastCompletedAt })
@@ -170,9 +183,10 @@ async function lastCompleteSync(): Promise<Date | null> {
 
 /**
  * What an invoice for the project would hold if it were created now, billing
- * every finished, unbilled entry in `(cutoff, until]`, and any logged late:
- * finished and unbilled but started before the cutoff. Reads the database
- * only: it never calls Xero or Solidtime.
+ * every finished, unbilled entry in `(cutoff, until]`, any an earlier run left
+ * out while its timer ran, and any logged late: finished and unbilled but
+ * started before the cutoff. Reads the database only: it never calls Xero or
+ * Solidtime.
  */
 export async function previewInvoice(
   projectId: string,
@@ -313,7 +327,7 @@ export async function previewInvoice(
   )
   const inWindow = and(
     inArray(solidtimeTimeEntry.projectId, solidtimeIds),
-    or(gt(solidtimeTimeEntry.start, cutoff), loggedLate),
+    or(gt(solidtimeTimeEntry.start, cutoff), deferred(projectId), loggedLate),
     lte(solidtimeTimeEntry.start, until)
   )
   const [windowRows, running, members, stProjects] = solidtimeIds.length
@@ -323,8 +337,8 @@ export async function previewInvoice(
             id: solidtimeTimeEntry.id,
             userId: solidtimeTimeEntry.userId,
             projectId: solidtimeTimeEntry.projectId,
-            seconds: solidtimeTimeEntry.durationSeconds,
             start: solidtimeTimeEntry.start,
+            seconds: solidtimeTimeEntry.durationSeconds,
           })
           .from(solidtimeTimeEntry)
           .where(
@@ -337,9 +351,14 @@ export async function previewInvoice(
           )
           .orderBy(solidtimeTimeEntry.id),
         db
-          .select({ id: solidtimeTimeEntry.id })
+          .select({
+            id: solidtimeTimeEntry.id,
+            userId: solidtimeTimeEntry.userId,
+            start: solidtimeTimeEntry.start,
+          })
           .from(solidtimeTimeEntry)
-          .where(and(inWindow, isNull(solidtimeTimeEntry.end))),
+          .where(and(inWindow, isNull(solidtimeTimeEntry.end)))
+          .orderBy(solidtimeTimeEntry.start, solidtimeTimeEntry.id),
         db
           .select({
             userId: solidtimeMember.userId,
@@ -401,11 +420,6 @@ export async function previewInvoice(
       "item_price_differs",
       `Item ${item.code} is priced differently from the project's charge rate.`
     )
-  if (running.length)
-    problem(
-      "timer_running",
-      `${running.length} timer${running.length === 1 ? " is" : "s are"} still running on this project.`
-    )
   if (entryRows.length === 0)
     problem("no_entries", "There is no unbilled time in this window.")
   if (!syncedAt || londonDate(syncedAt) < today)
@@ -461,6 +475,22 @@ export async function previewInvoice(
       count: flagged.length,
       message: `${flagged.length} ${flagged.length === 1 ? "invoice" : "invoices"} under this code could not be matched to time entries, so ${flagged.length === 1 ? "its time is" : "their time is"} not in the ledger.`,
     })
+  if (running.length > 0) {
+    const timers = running.map((r) => ({
+      entryId: r.id,
+      userId: r.userId,
+      name: names.get(r.userId) ?? "Someone",
+      since: r.start.toISOString(),
+    }))
+    const who = timers
+      .map((t) => `${t.name} (since ${formatAsOf(new Date(t.since))})`)
+      .join(", ")
+    warnings.push({
+      kind: "timer_running",
+      timers,
+      message: `${timers.length === 1 ? "A timer is" : "Timers are"} still running: ${who}. That time is left off this invoice and goes on the next one once stopped.`,
+    })
+  }
   const body = {
     projectId,
     projectName: proj.name,
@@ -486,6 +516,7 @@ export async function previewInvoice(
         ? null
         : difference(priced.totalGbp, solidtimeTotalGbp),
     entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
+    carriedOver: entryRows.filter((e) => e.start <= cutoff).length,
     warnings,
     problems,
   }
@@ -591,6 +622,18 @@ async function createLocked(
         durationSeconds: e.seconds,
       }))
     )
+    const timers = preview.warnings.flatMap((w) =>
+      w.kind === "timer_running" ? w.timers : []
+    )
+    if (timers.length)
+      await tx.insert(invoiceRunDeferredEntry).values(
+        timers.map((t) => ({
+          runId,
+          timeEntryId: t.entryId,
+          userId: t.userId,
+          startedAt: new Date(t.since),
+        }))
+      )
   })
 
   try {

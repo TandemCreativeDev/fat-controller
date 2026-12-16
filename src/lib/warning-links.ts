@@ -38,8 +38,8 @@ export const WARNING_LINKS: Record<
     href: "/forecast?tab=bills",
     label: "Check it under Paid bills",
   },
-  // Raise it in Xero, or skip the date in the project's Skipped dates.
-  invoice_missed: { href: "/settings/projects", label: "Skip the date" },
+  // Create it on the Invoices page, which says why the cron did not.
+  invoice_missed: { href: "/invoices", label: "Create it on Invoices" },
   // The account's group is set in Settings → Accounts.
   check_coding: { href: "/settings/accounts", label: "Group the account" },
   // The token lives in the server's environment, not in the app.

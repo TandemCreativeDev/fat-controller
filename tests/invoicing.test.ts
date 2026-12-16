@@ -6,6 +6,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest"
 import { db, pool } from "@/db"
 import {
   invoiceRun,
+  invoiceRunDeferredEntry,
   invoiceRunEntry,
   project,
   user,
@@ -31,6 +32,13 @@ const run = (over: Partial<typeof invoiceRun.$inferInsert> = {}) => ({
   ...over,
 })
 
+const deferred = (runId: string, timeEntryId: string = randomUUID()) => ({
+  runId,
+  timeEntryId,
+  userId: randomUUID(),
+  startedAt: from,
+})
+
 const entry = (
   runId: string,
   over: Partial<typeof invoiceRunEntry.$inferInsert> = {}
@@ -38,7 +46,7 @@ const entry = (
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate invoice_run, invoice_run_entry, project, xero_item, "user" restart identity cascade`
+    sql`truncate invoice_run, invoice_run_entry, invoice_run_deferred_entry, project, xero_item, "user" restart identity cascade`
   )
   const [p] = await db
     .insert(project)
@@ -148,6 +156,21 @@ describe("invoice ledger constraints", () => {
     ).resolves.toBeDefined()
   })
 
+  it("defers a running entry once per run", async () => {
+    const a = run()
+    const b = run()
+    const timeEntryId = randomUUID()
+    await db.insert(invoiceRun).values([a, b])
+    await db.insert(invoiceRunDeferredEntry).values(deferred(a.id, timeEntryId))
+
+    await expect(
+      db.insert(invoiceRunDeferredEntry).values(deferred(a.id, timeEntryId))
+    ).rejects.toMatchObject(violates("invoice_run_deferred_entry_pkey"))
+    await expect(
+      db.insert(invoiceRunDeferredEntry).values(deferred(b.id, timeEntryId))
+    ).resolves.toBeDefined()
+  })
+
   it("requires a positive duration", async () => {
     const r = run()
     await db.insert(invoiceRun).values(r)
@@ -192,6 +215,17 @@ describe("invoice ledger deletes", () => {
 
     await db.delete(invoiceRun).where(eq(invoiceRun.id, r.id))
     expect(await db.select().from(invoiceRunEntry)).toEqual([])
+  })
+
+  it("deletes a run's deferred entries with the run", async () => {
+    const r = run()
+    await db.insert(invoiceRun).values(r)
+    await db
+      .insert(invoiceRunDeferredEntry)
+      .values([deferred(r.id), deferred(r.id)])
+
+    await db.delete(invoiceRun).where(eq(invoiceRun.id, r.id))
+    expect(await db.select().from(invoiceRunDeferredEntry)).toEqual([])
   })
 })
 

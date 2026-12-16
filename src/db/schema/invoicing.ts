@@ -113,6 +113,52 @@ export const invoiceRunEntry = pgTable(
   ]
 )
 
+/**
+ * A time entry whose timer was still running when a run was created, so the
+ * run left it out. It started before the run's cutoff, so the next invoice
+ * bills it by this record once it is stopped.
+ */
+export const invoiceRunDeferredEntry = pgTable(
+  "invoice_run_deferred_entry",
+  {
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => invoiceRun.id, { onDelete: "cascade" }),
+    /** No foreign key, as in `invoice_run_entry`: an entry deleted in Solidtime is simply never billed. */
+    timeEntryId: uuid("time_entry_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    startedAt: tstz("started_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.runId, t.timeEntryId] }),
+    index("invoice_run_deferred_entry_time_entry_id_idx").on(t.timeEntryId),
+  ]
+)
+
+export const invoiceCronMissOutcome = pgEnum("invoice_cron_miss_outcome", [
+  "skipped",
+  "failed",
+])
+
+/**
+ * Why the cron did not create a project's invoice on one of its invoice dates.
+ * A later attempt that day replaces it, and one that creates the invoice
+ * removes it.
+ */
+export const invoiceCronMiss = pgTable(
+  "invoice_cron_miss",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    invoiceDate: date("invoice_date").notNull(),
+    outcome: invoiceCronMissOutcome("outcome").notNull(),
+    reason: text("reason").notNull(),
+    attemptedAt: tstz("attempted_at").notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.invoiceDate] })]
+)
+
 export const reconcileDecisionKind = pgEnum("reconcile_decision_kind", [
   "window",
   "lump_sum",
