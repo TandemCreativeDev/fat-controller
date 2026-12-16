@@ -45,6 +45,7 @@ const input: ForecastInput = {
   people: [],
   payRates: [],
   entries: [],
+  ledger: [],
   invoices: [],
   overrides: [
     { projectId: "pa", periodEnd: "2026-06-12", days: "2", amountGbp: null },

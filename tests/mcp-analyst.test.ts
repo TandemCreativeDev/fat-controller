@@ -8,7 +8,13 @@ import { Client } from "pg"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 
 import { db } from "@/db"
-import { solidtimeTimeEntry } from "@/db/schema"
+import {
+  invoiceRun,
+  invoiceRunEntry,
+  settings,
+  solidtimeTimeEntry,
+  xeroInvoice,
+} from "@/db/schema"
 import { addDays, londonDate } from "@/lib/forecast"
 
 import {
@@ -190,5 +196,87 @@ describe("get_invoicing", () => {
     )
     expect(fetchSpy).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
+  })
+})
+
+describe("get_forecast", () => {
+  it("returns how each raised invoice's days were worked out", async () => {
+    const now = new Date()
+    await seedBase(now)
+    const today = londonDate(now)
+    const { projectId, entryId } = await addProject({
+      code: "99-602",
+      name: "Basis example",
+      anchor: today,
+      entryStart: new Date(`${addDays(today, -4)}T09:00:00Z`),
+    })
+    await db.insert(settings).values({
+      key: "bank_account_roles",
+      value: { [randomUUID()]: "operating" },
+    })
+    const raised = async (number: string, date: string) => {
+      const invoiceId = randomUUID()
+      await db.insert(xeroInvoice).values({
+        invoiceId,
+        type: "ACCREC",
+        invoiceNumber: number,
+        date,
+        status: "PAID",
+        subTotal: "400.00",
+        totalTax: "0.00",
+        total: "400.00",
+        amountDue: "0.00",
+        amountPaid: "400.00",
+        raw: {},
+      })
+      return invoiceId
+    }
+    const byLedger = await raised("99-602-I01", addDays(today, -3))
+    await raised("99-602-I02", addDays(today, -2))
+    const [run] = await db
+      .insert(invoiceRun)
+      .values({
+        projectId,
+        windowFrom: new Date("2026-01-01T00:00:00Z"),
+        windowTo: new Date(`${addDays(today, -3)}T23:00:00Z`),
+        cutoffAt: new Date(`${addDays(today, -3)}T23:00:00Z`),
+        status: "created",
+        source: "reconciled",
+        xeroInvoiceId: byLedger,
+        xeroInvoiceNumber: "99-602-I01",
+        totalGbp: "400.00",
+      })
+      .returning({ id: invoiceRun.id })
+    await db.insert(invoiceRunEntry).values({
+      runId: run.id,
+      timeEntryId: entryId,
+      durationSeconds: 8 * 3600,
+    })
+
+    const client = new McpClient({ name: "forecast", version: "1" })
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    const server = createServer({
+      userId: "forecast",
+      name: "Forecast",
+      clientId: null,
+    })
+    await Promise.all([server.connect(a), client.connect(b)])
+    const res = await client.callTool({
+      name: "get_forecast",
+      arguments: { sections: ["invoices"] },
+    })
+    await client.close()
+    const data = JSON.parse(
+      (res.content as { type: string; text: string }[])[0].text
+    )
+    const basis = Object.fromEntries(
+      data.invoices.map((i: { invoiceNumber: string; basis: string }) => [
+        i.invoiceNumber,
+        i.basis,
+      ])
+    )
+
+    expect(basis["99-602-I01"]).toBe("ledger")
+    expect(basis["99-602-I02"]).toBe("dates")
   })
 })
