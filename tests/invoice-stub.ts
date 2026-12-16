@@ -108,6 +108,7 @@ export async function resetStubs() {
 const TABLES = [
   "invoice_run",
   "invoice_run_entry",
+  "person",
   "project",
   "project_solidtime",
   "solidtime_time_entry",

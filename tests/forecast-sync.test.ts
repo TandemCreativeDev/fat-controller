@@ -101,10 +101,13 @@ function mockSolidtime() {
   )
 }
 
-beforeEach(async () => {
-  await db.execute(
+const emptyTables = () =>
+  db.execute(
     sql`truncate solidtime_time_entry, solidtime_member, solidtime_project, person, project, contractor_bill, contractor_payment_exclusion, xero_bank_transaction, xero_bank_transfer, xero_payment, xero_account, account_group, xero_invoice, bank_balance, settings restart identity cascade`
   )
+
+beforeEach(async () => {
+  await emptyTables()
   served = []
   reportedTotal = null
   failAtOffset = null
@@ -113,6 +116,7 @@ beforeEach(async () => {
 
 afterAll(async () => {
   vi.unstubAllGlobals()
+  await emptyTables()
   await pool.end()
 })
 

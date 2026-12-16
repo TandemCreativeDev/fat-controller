@@ -11,7 +11,11 @@ import {
   solidtimeMember,
 } from "@/db/schema"
 import { londonDate } from "@/lib/forecast"
-import { previewInvoice, type InvoicePreview } from "@/lib/invoice-store"
+import {
+  previewInvoice,
+  type InvoicePreview,
+  type Warning,
+} from "@/lib/invoice-store"
 import { nextInvoiceDate } from "@/lib/invoice-schedule"
 import { londonMidnight } from "@/lib/solidtime/records"
 import type { DecisionKind, Outcome, Pattern } from "@/lib/reconcile"
@@ -25,7 +29,10 @@ export type InvoicingProject = {
   /** The latest invoice date the cron did not create, until a run is made after it. */
   missed: { invoiceDate: string; reason: string } | null
   /** The invoice for the project if created now, without the entry ids. */
-  preview: Omit<InvoicePreview, "entries"> & { entryCount: number }
+  preview: Omit<InvoicePreview, "entries" | "warnings"> & {
+    entryCount: number
+    warnings: InvoicingWarning[]
+  }
   /** What the page's create button signs: the window it previewed. */
   until: string
 }
@@ -47,6 +54,15 @@ export type InvoicingRun = {
   /** Timers running when the run was made, whose time it left for the next invoice. */
   runningTimers: { name: string; since: string }[]
 }
+
+/** A preview warning, with each running timer's Solidtime ids left out. */
+export type InvoicingWarning =
+  | Exclude<Warning, { kind: "timer_running" }>
+  | {
+      kind: "timer_running"
+      timers: InvoicingRun["runningTimers"]
+      message: string
+    }
 
 export type PastInvoice = {
   invoiceId: string
@@ -209,12 +225,23 @@ export async function getInvoicing(now = new Date()): Promise<InvoicingPage> {
 
   const previews = await Promise.all(
     projects.map(async (p): Promise<InvoicingProject> => {
-      const { entries, ...preview } = await previewInvoice(p.id, now)
+      const { entries, warnings, ...preview } = await previewInvoice(p.id, now)
       return {
         projectId: p.id,
         nextInvoiceDate: nextInvoiceDate(p, today),
         missed: missedBy(p.id),
-        preview: { ...preview, entryCount: entries.length },
+        preview: {
+          ...preview,
+          entryCount: entries.length,
+          warnings: warnings.map((w) =>
+            w.kind === "timer_running"
+              ? {
+                  ...w,
+                  timers: w.timers.map(({ name, since }) => ({ name, since })),
+                }
+              : w
+          ),
+        },
         until: now.toISOString(),
       }
     })
