@@ -3659,6 +3659,37 @@ describe("days and cost from the ledger", () => {
     )
   })
 
+  it("warns when billed time is edited or moved in Solidtime, keeping what it billed", () => {
+    const r = run(
+      base({
+        entries: [
+          early,
+          { ...late, seconds: late.seconds + 1800 },
+          { ...after, projectId: "st-b" },
+        ],
+        ledger,
+      })
+    )
+    expect(invoice(r, "inv1")).toMatchObject({
+      trackedDays: "2.0000",
+      contractorCost: "600.00",
+    })
+    expect(r.warnings.filter((w) => w.kind === "ledger_entry_edited")).toEqual([
+      {
+        kind: "ledger_entry_edited",
+        message:
+          "Invoice AAA-I2's time was edited in Solidtime after billing: 1 entry now 8.00 hours where it billed 7.50, and 1 entry moved off the project. The invoice still counts what it billed.",
+      },
+    ])
+  })
+
+  it("does not warn while billed time matches Solidtime", () => {
+    const r = run(base({ ledger }))
+    expect(r.warnings.filter((w) => w.kind === "ledger_entry_edited")).toEqual(
+      []
+    )
+  })
+
   it("warns about a paid invoice with no run, naming it", () => {
     const r = run(base({ ledger: [ledger[0]] }))
     expect(r.warnings.filter((w) => w.kind === "invoice_no_ledger")).toEqual([

@@ -637,6 +637,7 @@ export type ForecastWarning = {
     | "invoice_missed"
     | "invoice_no_ledger"
     | "ledger_entry_missing"
+    | "ledger_entry_edited"
     | "check_coding"
   message: string
 }
@@ -961,6 +962,54 @@ function ledgerFigures(
     missingSeconds: missing,
     firstDate: dates[0] ?? null,
   }
+}
+
+const hours = (seconds: number) =>
+  new D(seconds).div(SECONDS_PER_HOUR).toFixed(2)
+
+const entriesOf = (n: number) => `${n} ${n === 1 ? "entry" : "entries"}`
+
+/**
+ * Per invoice, the billed entries Solidtime now holds differently: a changed
+ * length, or a project that no longer feeds the invoice's. Entries gone from
+ * Solidtime are the ledger_entry_missing warning's.
+ */
+function editedBilledTime(input: ForecastInput): string[] {
+  const now = new Map(input.entries.map((e) => [e.id, e]))
+  const numberOf = new Map(
+    input.invoices.map((i) => [i.invoiceId, i.invoiceNumber])
+  )
+  return syncedRuns(input).flatMap((run) => {
+    const feeds =
+      input.projects.find((p) => p.id === run.projectId)?.solidtimeProjectIds ??
+      []
+    let resized = 0
+    let billed = 0
+    let held = 0
+    let moved = 0
+    for (const e of run.entries) {
+      const current = now.get(e.timeEntryId)
+      if (!current) continue
+      if (!current.projectId || !feeds.includes(current.projectId)) moved++
+      else if (current.seconds !== e.seconds) {
+        resized++
+        billed += e.seconds
+        held += current.seconds
+      }
+    }
+    if (!resized && !moved) return []
+    const changes = [
+      ...(resized
+        ? [
+            `${entriesOf(resized)} now ${hours(held)} hours where it billed ${hours(billed)}`,
+          ]
+        : []),
+      ...(moved ? [`${entriesOf(moved)} moved off the project`] : []),
+    ]
+    return [
+      `Invoice ${numberOf.get(run.invoiceId) ?? "with no number"}'s time was edited in Solidtime after billing: ${changes.join(", and ")}. The invoice still counts what it billed.`,
+    ]
+  })
 }
 
 /**
@@ -3134,6 +3183,9 @@ function buildWarnings(
         message: `Invoice ${inv.invoiceNumber ?? "with no number"} billed ${new D(inv.ledgerMissingSeconds).div(SECONDS_PER_HOUR).toFixed(2)} hours no longer in Solidtime: they count towards its days, not its contractor cost.`,
       })
   }
+
+  for (const message of editedBilledTime(input))
+    warnings.push({ kind: "ledger_entry_edited", message })
 
   for (const l of runningCostsToCheck(
     input.cash.filter((c) => c.date >= first && c.date <= today)

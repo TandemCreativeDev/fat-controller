@@ -47,6 +47,8 @@ export const WARNING_LINKS: Record<
   },
   // The time was deleted in Solidtime, so there's nothing to set here.
   ledger_entry_missing: null,
+  // Billed time is put back in Solidtime, by whoever edited it.
+  ledger_entry_edited: null,
   // The account's group is set in Settings → Accounts.
   check_coding: { href: "/settings/accounts", label: "Group the account" },
   // The token lives in the server's environment, not in the app.
