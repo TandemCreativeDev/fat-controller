@@ -775,6 +775,83 @@ describe("applyReconcile", () => {
   })
 })
 
+describe("getInvoicing rounding balance", () => {
+  it("counts only invoices in the ledger, at the seconds they billed, and suggests the way back to zero", async () => {
+    const { getInvoicing } = await import("@/lib/invoicing-store")
+    // 2 to 7 March: a flagged invoice recorded, and a window decision whose time it holds.
+    for (let d = 2; d <= 7; d++) await addDay(d)
+    await addInvoice({ number: "99-901-I01", sentOn: 4, days: "3" })
+    const second = await addInvoice({
+      number: "99-901-I02",
+      sentOn: 7,
+      days: "6",
+    })
+    await applyReconcile()
+    await saveReconcileDecision(
+      second,
+      { kind: "window", from: "2026-03-02", to: "2026-03-07" },
+      directorId
+    )
+    // An app-made invoice billing 8 hours as 1 day: 0.0667 left unbilled.
+    const billed = await addDay(8, { durationSeconds: 8 * 3600 })
+    const third = await addInvoice({
+      number: "99-901-I03",
+      sentOn: 9,
+      days: "1",
+    })
+    const runId = randomUUID()
+    await db.insert(invoiceRun).values({
+      id: runId,
+      projectId,
+      windowFrom: new Date("2026-03-07T17:00:00Z"),
+      windowTo: new Date("2026-03-09T17:00:00Z"),
+      cutoffAt: new Date("2026-03-09T17:00:00Z"),
+      status: "created",
+      source: "manual",
+      xeroInvoiceId: third,
+      xeroInvoiceNumber: "99-901-I03",
+      totalGbp: "400.00",
+    })
+    await db
+      .insert(invoiceRunEntry)
+      .values({ runId, timeEntryId: billed, durationSeconds: 8 * 3600 })
+    // Edited after it was invoiced: its rounding stays as billed.
+    await db
+      .update(solidtimeTimeEntry)
+      .set({ durationSeconds: 12 * 3600 })
+      .where(eq(solidtimeTimeEntry.id, billed))
+    await addInvoice({
+      number: "99-901-I04",
+      sentOn: 10,
+      days: "1",
+      status: "DRAFT",
+    })
+    // 8 unbilled hours: 1.0667 days.
+    await addDay(11, { durationSeconds: 8 * 3600 })
+
+    const page = await getInvoicing(new Date("2026-03-12T12:00:00Z"))
+
+    const past = page.pastInvoices.find((p) => p.projectId === projectId)!
+    expect(
+      past.invoices.map((i) => [i.number, i.outcome, i.heldBy, i.roundingDays])
+    ).toEqual([
+      ["99-901-I04", "skipped", null, null],
+      ["99-901-I03", "recorded", null, "0.0667"],
+      ["99-901-I02", "resolved", "99-901-I01", null],
+      ["99-901-I01", "flagged", null, null],
+    ])
+    expect(past.roundingBalanceDays).toBe("0.0667")
+    const next = page.projects.find((p) => p.projectId === projectId)!
+    expect(next.roundingBalanceDays).toBe("0.0667")
+    expect(next.balanceAfterDays).toEqual({
+      nearest: "0.1334",
+      up: "-0.1166",
+      down: "0.1334",
+    })
+    expect(next.suggested).toBe("up")
+  })
+})
+
 describe("reconcile_decision", () => {
   let invoiceId: string
   beforeEach(async () => {

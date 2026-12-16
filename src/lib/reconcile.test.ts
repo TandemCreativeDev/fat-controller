@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   reconcile,
   reconcileDecided,
+  roundingBalance,
   type Decision,
   type ReconcileEntry,
   type ReconcileInput,
@@ -674,7 +675,9 @@ describe("reconcile with invoice-number tags", () => {
     expect(forNumber(results, "99-901-I01").figure).toEqual({
       invoiced: "5.0000",
       tracked: "1.0000",
+      exact: "1.0000",
       difference: "4.0000",
+      rounding: null,
     })
     expect(forNumber(results, "99-901-I02").entryIds).toEqual([tagged.id])
   })
@@ -752,5 +755,149 @@ describe("reconcile with invoice-number tags", () => {
       outcome: "matched",
       entryIds: [untagged.id, internal.id],
     })
+  })
+})
+
+describe("rounding balance", () => {
+  const entry = (id: string, d: number, hours: number): ReconcileEntry => ({
+    id,
+    start: day(d, 9),
+    seconds: hours * HOUR,
+    userId: "u1",
+    billable: true,
+  })
+  const recordedInvoice = (
+    days: string,
+    billed: [string, number][]
+  ): ReconcileInvoice => ({
+    ...sent("99-901-I01", 5, dayLine("DEV-DAY", days)),
+    recordedCutoff: day(5, 17),
+    recordedSeconds: new Map(billed),
+  })
+
+  it("figures an app-made invoice from the entries its run billed", () => {
+    const [recorded] = reconcile(
+      input({
+        entries: [entry("a", 3, 8), entry("b", 4, 8)],
+        ledgerEntryIds: new Set(["a", "b"]),
+        invoices: [
+          recordedInvoice("2.25", [
+            ["a", 8 * HOUR],
+            ["b", 8 * HOUR],
+          ]),
+        ],
+      })
+    )
+    expect(recorded.outcome).toBe("recorded")
+    expect(recorded.figure).toMatchObject({
+      invoiced: "2.2500",
+      exact: "2.2857",
+      rounding: "0.0357",
+    })
+  })
+
+  it("keeps an app-made invoice's rounding to the seconds it billed", () => {
+    // Entry a was edited from 8 to 20 hours after it was invoiced.
+    const [recorded] = reconcile(
+      input({
+        entries: [entry("a", 3, 20), entry("b", 4, 8)],
+        ledgerEntryIds: new Set(["a", "b"]),
+        invoices: [
+          recordedInvoice("2.25", [
+            ["a", 8 * HOUR],
+            ["b", 8 * HOUR],
+          ]),
+        ],
+      })
+    )
+    expect(recorded.figure).toMatchObject({ exact: "2.2857" })
+    expect(roundingBalance([recorded])).toBe("0.0357")
+  })
+
+  it("keeps an app-made invoice's rounding when a billed entry has left the cache", () => {
+    // Entry b was deleted in Solidtime after it was invoiced.
+    const [recorded] = reconcile(
+      input({
+        entries: [entry("a", 3, 8)],
+        ledgerEntryIds: new Set(["a", "b"]),
+        invoices: [
+          recordedInvoice("2.25", [
+            ["a", 8 * HOUR],
+            ["b", 8 * HOUR],
+          ]),
+        ],
+      })
+    )
+    expect(recorded.figure).toMatchObject({
+      exact: "2.2857",
+      rounding: "0.0357",
+    })
+  })
+
+  it("leaves out an app-made invoice a cap cut short", () => {
+    // 12 days tracked, capped at 10.
+    const [recorded] = reconcile(
+      input({
+        entries: [entry("a", 3, 84)],
+        ledgerEntryIds: new Set(["a"]),
+        invoices: [recordedInvoice("10", [["a", 84 * HOUR]])],
+      })
+    )
+    expect(recorded.figure).toMatchObject({ exact: "12.0000", rounding: null })
+    expect(roundingBalance([recorded])).toBe("0.0000")
+  })
+
+  it("leaves out an invoice decided a lump sum", () => {
+    const results = reconcileDecided(
+      input({
+        entries: days("e", 3, 12),
+        invoices: [sent("99-901-I01", 20, dayLine("DEV-DAY", "5"))],
+      }),
+      new Map([["id-99-901-I01", { kind: "lump_sum", from: null, to: null }]])
+    )
+    expect(results[0]).toMatchObject({
+      outcome: "resolved",
+      decision: "lump_sum",
+    })
+    expect(roundingBalance(results)).toBe("0.0000")
+  })
+
+  it("leaves out a window whose days differ by more than rounding", () => {
+    const results = reconcileDecided(
+      input({
+        entries: days("e", 3, 12),
+        invoices: [sent("99-901-I01", 20, dayLine("DEV-DAY", "5"))],
+      }),
+      new Map([
+        [
+          "id-99-901-I01",
+          { kind: "window", from: "2025-03-01", to: "2025-03-20" },
+        ],
+      ])
+    )
+    expect(results[0].figure).toMatchObject({ exact: "12.0000" })
+    expect(roundingBalance(results)).toBe("0.0000")
+  })
+
+  it("adds what each invoice in the ledger left unbilled, and ignores flagged ones", () => {
+    const figure = (invoiced: string, rounding: string | null) => ({
+      invoiced,
+      exact: invoiced,
+      tracked: invoiced,
+      difference: "0",
+      rounding,
+    })
+    expect(
+      roundingBalance([
+        { outcome: "matched", figure: figure("2.25", "0.15"), decision: null },
+        {
+          outcome: "recorded",
+          figure: figure("3.00", "-0.10"),
+          decision: null,
+        },
+        { outcome: "resolved", figure: null, decision: "skip" },
+        { outcome: "flagged", figure: figure("1.00", "4.00"), decision: null },
+      ])
+    ).toBe("0.0500")
   })
 })

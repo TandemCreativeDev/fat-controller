@@ -604,6 +604,12 @@ export const NESTED: readonly NestedShape[] = [
     missed: true,
     preview: true,
     until: true,
+    roundingBalanceDays: true,
+    balanceAfterDays: {
+      deeper:
+        "Days keyed by each rounding direction in projects.preview.roundings.",
+    },
+    suggested: true,
   }),
   shape<NonNullable<InvoicingProject["missed"]>>(
     "get_invoicing",
@@ -627,8 +633,11 @@ export const NESTED: readonly NestedShape[] = [
       invoiceDate: true,
       dueDate: true,
       invoiceNumber: true,
+      direction: true,
       lines: true,
       totalDays: true,
+      exactDays: true,
+      roundings: true,
       totalGbp: true,
       solidtimeTotalGbp: true,
       differenceGbp: true,
@@ -641,6 +650,16 @@ export const NESTED: readonly NestedShape[] = [
       warnings: true,
       problems: true,
       fingerprint: true,
+    }
+  ),
+  shape<InvoicingProject["preview"]["roundings"]>(
+    "get_invoicing",
+    "projects.preview.roundings",
+    {
+      direction: true,
+      totalDays: true,
+      totalGbp: true,
+      roundingDays: true,
     }
   ),
   shape<InvoicingProject["preview"]["window"]>(
@@ -711,6 +730,7 @@ export const NESTED: readonly NestedShape[] = [
     projectId: true,
     code: true,
     name: true,
+    roundingBalanceDays: true,
     invoices: true,
   }),
   shape<PastInvoice[]>("get_invoicing", "pastInvoices.invoices", {
@@ -723,6 +743,8 @@ export const NESTED: readonly NestedShape[] = [
     reason: true,
     invoicedDays: true,
     trackedDays: true,
+    exactDays: true,
+    roundingDays: true,
     decision: true,
     recorded: true,
     heldBy: true,
