@@ -14,6 +14,10 @@ import { londonMidnight } from "@/lib/solidtime/records"
 const D = Decimal.clone({ precision: 40, rounding: Decimal.ROUND_HALF_UP })
 
 const BILLING_STATUSES = ["AUTHORISED", "PAID"]
+/** Whether an invoice in this status bills time: a draft, voided or deleted one does not. */
+export const billsTime = (status: string) =>
+  BILLING_STATUSES.includes(status.toUpperCase())
+
 const HOSTING_WORDS = ["hosting", "domain", "renewal"]
 
 export type DecisionKind = "window" | "lump_sum" | "skip"
@@ -167,8 +171,7 @@ function matcher(
 }
 
 function skipReason(inv: ReconcileInvoice, m: Matcher): string | null {
-  if (!BILLING_STATUSES.includes(inv.status.toUpperCase()))
-    return `status ${inv.status} bills nothing`
+  if (!billsTime(inv.status)) return `status ${inv.status} bills nothing`
   const hostingOnly =
     inv.lines.length > 0 &&
     inv.lines.every((l) => !m.isDayRate(l) && m.isHosting(l))

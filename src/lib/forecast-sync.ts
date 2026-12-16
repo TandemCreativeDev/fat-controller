@@ -23,6 +23,7 @@ import {
   snapshotRows,
 } from "@/lib/forecast"
 import { loadForecastInput } from "@/lib/forecast-store"
+import { releaseDeletedInvoices } from "@/lib/invoice-release"
 import { applyReconcile } from "@/lib/reconcile-store"
 import { getSettings } from "@/lib/settings-store"
 import { solidtimeConfigured, syncSolidtime } from "@/lib/solidtime/sync"
@@ -32,12 +33,14 @@ import type { StepResult } from "@/lib/xero/sync"
 
 type Trigger = "cron" | "manual"
 
+const LEASE_BUSY = "lease busy"
+
 /** Run one step, recording it in sync_run like any Xero resource. */
 async function step(
   trigger: Trigger,
   resource: string,
   soft: boolean,
-  work: (onCall: () => void) => Promise<number>
+  work: (onCall: () => void) => Promise<number | { skipped: string }>
 ): Promise<StepResult> {
   const [run] = await db
     .insert(syncRun)
@@ -46,8 +49,11 @@ async function step(
   let calls = 0
   let rows = 0
   let error: string | undefined
+  let skipped: string | undefined
   try {
-    rows = await work(() => calls++)
+    const done = await work(() => calls++)
+    if (typeof done === "number") rows = done
+    else skipped = done.skipped
   } catch (err) {
     error = err instanceof Error ? err.message : String(err)
   }
@@ -60,7 +66,7 @@ async function step(
       error: error ?? null,
     })
     .where(eq(syncRun.id, run.id))
-  return { resource, rows, calls, complete: !error, error, soft }
+  return { resource, rows, calls, complete: !error, error, soft, skipped }
 }
 
 /** Each bank account's opening balance on the 1st, and its closing balance today. */
@@ -235,12 +241,23 @@ export async function runForecastSteps(
         writeForecastSnapshot()
       )
     )
+    // A deleted or voided invoice frees its time before the reconcile looks at the ledger.
+    steps.push(
+      await step(trigger, "invoice_release", false, async () => {
+        const result = await releaseDeletedInvoices()
+        return result.status === "done"
+          ? result.released + result.deferralsDropped
+          : { skipped: LEASE_BUSY }
+      })
+    )
     // Past invoices are matched to time entries, so both Xero and Solidtime must be current.
     if (solidtimeUpToDate)
       steps.push(
         await step(trigger, "invoice_reconcile", false, async () => {
           const result = await applyReconcile()
-          return result.status === "done" ? result.recorded + result.removed : 0
+          return result.status === "done"
+            ? result.recorded + result.removed
+            : { skipped: LEASE_BUSY }
         })
       )
   }

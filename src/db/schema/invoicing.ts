@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm"
 import {
+  boolean,
   check,
   date,
   index,
@@ -27,6 +28,7 @@ export const invoiceRunStatus = pgEnum("invoice_run_status", [
   "created",
   "failed",
   "tagged",
+  "released",
 ])
 export const invoiceRunSource = pgEnum("invoice_run_source", [
   "scheduled",
@@ -61,6 +63,13 @@ export const invoiceRun = pgTable(
     solidtimeTotalGbp: money("solidtime_total_gbp"),
     dueDate: date("due_date"),
     error: text("error"),
+    /**
+     * The Solidtime tag the run puts on its entries, named as it was when the
+     * run first tagged, so a later template change never loses it. Null until
+     * then.
+     */
+    tagName: text("tag_name"),
+    tagId: text("tag_id"),
     /** Null for a scheduled run. */
     createdBy: text("created_by").references(() => user.id, {
       onDelete: "set null",
@@ -81,6 +90,10 @@ export const invoiceRun = pgTable(
     check(
       "invoice_run_created_has_number",
       sql`${t.status} not in ('created', 'tagged') or ${t.xeroInvoiceNumber} is not null`
+    ),
+    check(
+      "invoice_run_tag_pair",
+      sql`(${t.tagName} is null) = (${t.tagId} is null)`
     ),
   ]
 )
@@ -157,6 +170,29 @@ export const invoiceCronMiss = pgTable(
     attemptedAt: tstz("attempted_at").notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.projectId, t.invoiceDate] })]
+)
+
+/**
+ * A time entry a run billed before Xero deleted or voided its invoice. The
+ * entry is free to be billed again, so the next invoice for the project takes
+ * it whatever its start. `untag` says the run's Solidtime tag is still on it.
+ */
+export const invoiceRunReleasedEntry = pgTable(
+  "invoice_run_released_entry",
+  {
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => invoiceRun.id, { onDelete: "cascade" }),
+    /** No foreign key, as in `invoice_run_entry`. */
+    timeEntryId: uuid("time_entry_id").notNull(),
+    untag: boolean("untag").notNull(),
+    untagError: text("untag_error"),
+    releasedAt: tstz("released_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.runId, t.timeEntryId] }),
+    index("invoice_run_released_entry_time_entry_id_idx").on(t.timeEntryId),
+  ]
 )
 
 export const reconcileDecisionKind = pgEnum("reconcile_decision_kind", [

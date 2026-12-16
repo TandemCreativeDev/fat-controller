@@ -1,13 +1,21 @@
 "use server"
 
+import { eq } from "drizzle-orm"
 import { revalidatePath } from "next/cache"
 import { z } from "zod"
 
 import type { FormState } from "@/components/action-form"
+import { db } from "@/db"
+import { invoiceRun } from "@/db/schema"
 import { createInvoice } from "@/lib/invoice-store"
+import { withInvoiceLease } from "@/lib/invoice-lease"
 import { saveReconcileDecision } from "@/lib/reconcile-store"
 import { requireDirector } from "@/lib/session"
-import { retagRun } from "@/lib/solidtime/tags"
+import {
+  retagRunLocked,
+  TAG_GONE,
+  untagReleasedRunLocked,
+} from "@/lib/solidtime/tags"
 import { firstError } from "@/lib/form"
 
 const refresh = () => revalidatePath("/invoices")
@@ -55,9 +63,22 @@ export async function retryTags(
   await requireDirector()
   const parsed = z.uuid().safeParse(data.get("runId"))
   if (!parsed.success) return { ok: false, message: "That run does not exist." }
-  let result
+  let outcome
   try {
-    result = await retagRun(parsed.data)
+    const leased = await withInvoiceLease(async () => {
+      const [run] = await db
+        .select({ status: invoiceRun.status })
+        .from(invoiceRun)
+        .where(eq(invoiceRun.id, parsed.data))
+      return run?.status === "released"
+        ? {
+            kind: "untag" as const,
+            untag: await untagReleasedRunLocked(parsed.data),
+          }
+        : { kind: "retag" as const, retag: await retagRunLocked(parsed.data) }
+    })
+    if (!leased) throw new Error("Another invoice is being created or tagged.")
+    outcome = leased.value
   } catch (err) {
     return {
       ok: false,
@@ -65,6 +86,18 @@ export async function retryTags(
     }
   }
   refresh()
+  if (outcome.kind === "untag") {
+    const { untag } = outcome
+    if (untag.tagGone) return { ok: true, message: TAG_GONE }
+    return {
+      ok: untag.failed === 0,
+      message:
+        untag.failed === 0
+          ? `Removed the tag from ${untag.removed} time ${untag.removed === 1 ? "entry" : "entries"}.`
+          : `Removed it from ${untag.removed}, and ${untag.failed} could not be cleared. Try again later.`,
+    }
+  }
+  const result = outcome.retag
   if (result.disabled)
     return { ok: true, message: "This project does not tag its entries." }
   return {

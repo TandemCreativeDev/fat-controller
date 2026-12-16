@@ -8,6 +8,7 @@ import {
   invoiceRun,
   invoiceRunDeferredEntry,
   invoiceRunEntry,
+  invoiceRunReleasedEntry,
   project,
   user,
   xeroItem,
@@ -46,7 +47,7 @@ const entry = (
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate invoice_run, invoice_run_entry, invoice_run_deferred_entry, project, xero_item, "user" restart identity cascade`
+    sql`truncate invoice_run, invoice_run_entry, invoice_run_deferred_entry, invoice_run_released_entry, project, xero_item, "user" restart identity cascade`
   )
   const [p] = await db
     .insert(project)
@@ -156,6 +157,16 @@ describe("invoice ledger constraints", () => {
     ).resolves.toBeDefined()
   })
 
+  it("stamps when a released entry was released", async () => {
+    const r = run()
+    await db.insert(invoiceRun).values(r)
+    const [row] = await db
+      .insert(invoiceRunReleasedEntry)
+      .values({ runId: r.id, timeEntryId: randomUUID(), untag: false })
+      .returning({ releasedAt: invoiceRunReleasedEntry.releasedAt })
+    expect(Math.abs(row.releasedAt.getTime() - Date.now())).toBeLessThan(60_000)
+  })
+
   it("defers a running entry once per run", async () => {
     const a = run()
     const b = run()
@@ -168,6 +179,16 @@ describe("invoice ledger constraints", () => {
     ).rejects.toMatchObject(violates("invoice_run_deferred_entry_pkey"))
     await expect(
       db.insert(invoiceRunDeferredEntry).values(deferred(b.id, timeEntryId))
+    ).resolves.toBeDefined()
+  })
+
+  it("stores a run's tag name and tag id together, or neither", async () => {
+    for (const tag of [{ tagName: "INV-1" }, { tagId: "tag-1" }])
+      await expect(
+        db.insert(invoiceRun).values(run(tag))
+      ).rejects.toMatchObject(violates("invoice_run_tag_pair"))
+    await expect(
+      db.insert(invoiceRun).values(run({ tagName: "INV-1", tagId: "tag-1" }))
     ).resolves.toBeDefined()
   })
 

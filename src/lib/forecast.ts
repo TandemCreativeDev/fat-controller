@@ -654,6 +654,10 @@ export type ForecastInput = {
   invoices: SalesInvoiceInput[]
   /** Runs with a created invoice, each with the entries it billed. */
   ledger: LedgerRunInput[]
+  /** Entries a deleted or voided invoice freed, and those a released run left running: the next invoice bills them. */
+  freedEntryIds?: string[]
+  /** Per project, the latest sent time of its flagged invoices: a freed entry that started by then is left to them. */
+  flaggedSentAt?: Record<string, string>
   overrides: OverrideInput[]
   /** Classified lines from at least three complete months before this one. */
   cash: CashLine[]
@@ -1014,12 +1018,17 @@ function unbilledDays(
   const billed = new Set(
     runs.flatMap((r) => r.entries.map((e) => e.timeEntryId))
   )
-  const deferred = new Set(
-    runs
-      .filter((r) => r.projectId === project.id)
-      .flatMap((r) => r.deferredEntryIds)
-  )
+  // They follow the entry, not the run's project: an entry moved to another project is billed there.
+  const deferred = new Set(runs.flatMap((r) => r.deferredEntryIds))
+  const freed = new Set(input.freedEntryIds ?? [])
+  const flaggedAt = input.flaggedSentAt?.[project.id]
   const late = lateBillable(input, project.id)
+  const afterHold = (e: TimeEntryInput) =>
+    !flaggedAt || new Date(e.start) > new Date(flaggedAt)
+  const billable = (e: TimeEntryInput) =>
+    deferred.has(e.id) ||
+    (freed.has(e.id) && afterHold(e)) ||
+    (late(e) && afterHold(e))
   const perDay = new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
   const out = new Map<string, Dec>()
   for (const e of input.entries) {
@@ -1028,7 +1037,7 @@ function unbilledDays(
       e.running ||
       e.seconds <= 0 ||
       e.date > to ||
-      (start <= cutoff && !deferred.has(e.id) && !late(e)) ||
+      (start <= cutoff && !billable(e)) ||
       !e.projectId ||
       !project.solidtimeProjectIds.includes(e.projectId) ||
       billed.has(e.id)

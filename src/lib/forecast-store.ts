@@ -16,6 +16,7 @@ import {
   invoiceRun,
   invoiceRunDeferredEntry,
   invoiceRunEntry,
+  invoiceRunReleasedEntry,
   reserveRepayment,
   reserveCorrection,
   invoiceExpectation,
@@ -59,6 +60,7 @@ import {
   type StoredBill,
 } from "@/lib/forecast"
 import type { ForecastPackInput } from "@/lib/forecast-pack"
+import { reconcileReport } from "@/lib/reconcile-store"
 import { getSettings } from "@/lib/settings-store"
 import type { Settings } from "@/lib/settings"
 import { solidtimeConfigured } from "@/lib/solidtime/sync"
@@ -300,6 +302,7 @@ export async function loadForecastInput(
     ledgerRuns,
     ledgerEntries,
     deferredEntries,
+    releasedEntries,
     overrides,
     cash,
     history,
@@ -316,6 +319,7 @@ export async function loadForecastInput(
     holidays,
     balances,
     cursor,
+    reconcile,
   ] = await Promise.all([
     db.select().from(project),
     db.select().from(projectSolidtime),
@@ -363,8 +367,13 @@ export async function loadForecastInput(
       .select({
         runId: invoiceRunDeferredEntry.runId,
         timeEntryId: invoiceRunDeferredEntry.timeEntryId,
+        runStatus: invoiceRun.status,
       })
-      .from(invoiceRunDeferredEntry),
+      .from(invoiceRunDeferredEntry)
+      .innerJoin(invoiceRun, eq(invoiceRun.id, invoiceRunDeferredEntry.runId)),
+    db
+      .select({ timeEntryId: invoiceRunReleasedEntry.timeEntryId })
+      .from(invoiceRunReleasedEntry),
     db.select().from(forecastOverride),
     loadCashLines(settings, since),
     loadCashLines(settings, paymentsSince),
@@ -391,6 +400,7 @@ export async function loadForecastInput(
           isNotNull(syncCursor.lastCompletedAt)
         )
       ),
+    reconcileReport(),
   ])
 
   const roles = rolesOf(settings)
@@ -506,6 +516,22 @@ export async function loadForecastInput(
             },
           ]
         : []
+    ),
+    freedEntryIds: [
+      ...releasedEntries.map((e) => e.timeEntryId),
+      ...deferredEntries
+        .filter((d) => d.runStatus === "released")
+        .map((d) => d.timeEntryId),
+    ],
+    flaggedSentAt: Object.fromEntries(
+      reconcile.flatMap((p) => {
+        const sent = p.rows
+          .filter((r) => r.outcome === "flagged" && !r.recorded)
+          .map((r) => r.sentAt.getTime())
+        return sent.length
+          ? [[p.projectId, new Date(Math.max(...sent)).toISOString()]]
+          : []
+      })
     ),
     overrides: overrides.map((o) => ({
       projectId: o.projectId,
