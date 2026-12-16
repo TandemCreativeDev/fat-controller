@@ -16,6 +16,7 @@ import {
   notInArray,
   or,
   sql,
+  type SQL,
 } from "drizzle-orm"
 import Decimal from "decimal.js"
 import { z } from "zod"
@@ -29,6 +30,7 @@ import {
   projectSolidtime,
   solidtimeMember,
   solidtimeProject,
+  solidtimeTag,
   solidtimeTimeEntry,
   syncCursor,
   syncRun,
@@ -142,6 +144,14 @@ const rawRateSchema = z.looseObject({ billable_rate: z.number().nullish() })
 const notBilled = sql`not exists (select 1 from invoice_run_entry e where e.time_entry_id = ${solidtimeTimeEntry.id})`
 
 /**
+ * Whether the entry carries a tag naming an invoice under the number prefix,
+ * as the reconcile reads them: the prefix then digits, or the number of an
+ * invoice Xero or the ledger holds.
+ */
+export const taggedForANumber = (prefix: SQL) =>
+  sql`exists (select 1 from ${solidtimeTag} t where ${solidtimeTimeEntry.raw}->'tags' ? t.id::text and upper(left(t.name, length(${prefix}))) = upper(${prefix}) and (substr(t.name, length(${prefix}) + 1) ~ '^[0-9]+$' or exists (select 1 from xero_invoice x where x.type = 'ACCREC' and upper(x.invoice_number) = upper(t.name)) or exists (select 1 from invoice_run r where upper(r.xero_invoice_number) = upper(t.name) and r.status in ('pending', 'created', 'tagged', 'released'))))`
+
+/**
  * Entries that must be billed whatever their start: those a live run left out
  * because their timer was running, and those a deleted or voided invoice freed.
  * They follow the entry, not the run's project, so an entry moved to another
@@ -172,6 +182,59 @@ const ledgerNumbers = (projectId: string) =>
         inArray(invoiceRun.status, ["pending", "created", "tagged", "released"])
       )
     )
+
+/** The sales invoice numbers under the prefix that Xero holds, with their status. */
+const xeroNumbersUnder = (prefix: string) =>
+  db
+    .select({ number: xeroInvoice.invoiceNumber, status: xeroInvoice.status })
+    .from(xeroInvoice)
+    .where(
+      and(
+        eq(xeroInvoice.type, "ACCREC"),
+        sql`starts_with(upper(${xeroInvoice.invoiceNumber}), ${prefix.toUpperCase()})`
+      )
+    )
+
+/** Whether the entry carries a tag naming the invoice number. */
+const taggedWith = (number: string) =>
+  sql`exists (select 1 from ${solidtimeTag} t where upper(t.name) = ${number.toUpperCase()} and ${solidtimeTimeEntry.raw}->'tags' ? t.id::text)`
+
+/**
+ * Per project, the entries on any Solidtime project mapped to it, prepaid ones
+ * included, tagged with the number its next invoice will take: the preview
+ * bills them whenever they were logged.
+ */
+export async function nextNumberTaggedEntryIds(): Promise<
+  Record<string, string[]>
+> {
+  const [projects, maps] = await Promise.all([
+    db
+      .select({ id: project.id, code: project.code })
+      .from(project)
+      .where(isNotNull(project.code)),
+    db.select().from(projectSolidtime),
+  ])
+  const out: Record<string, string[]> = {}
+  for (const p of projects) {
+    const mapped = maps
+      .filter((m) => m.projectId === p.id)
+      .map((m) => m.solidtimeProjectId)
+    if (mapped.length === 0) continue
+    const [xero, ledger] = await Promise.all([
+      xeroNumbersUnder(numberPrefix(p.code!)),
+      ledgerNumbers(p.id),
+    ])
+    const next = nextInvoiceNumber(p.code!, [...xero, ...ledger])
+    const rows = await db
+      .select({ id: solidtimeTimeEntry.id })
+      .from(solidtimeTimeEntry)
+      .where(
+        and(inArray(solidtimeTimeEntry.projectId, mapped), taggedWith(next))
+      )
+    if (rows.length) out[p.id] = rows.map((r) => r.id)
+  }
+  return out
+}
 
 /** The distinct item codes on the latest live sales invoice under the prefix that bills an item. */
 async function latestInvoiceItems(prefix: string): Promise<string[]> {
@@ -249,12 +312,16 @@ export async function previewInvoice(
   const settings = await getSettings()
   const code = proj.code
   const prefix = code ? numberPrefix(code) : null
-  const solidtimeIds = (
-    await db
-      .select({ id: projectSolidtime.solidtimeProjectId })
-      .from(projectSolidtime)
-      .where(eq(projectSolidtime.projectId, projectId))
-  ).map((m) => m.id)
+  const maps = await db
+    .select({
+      id: projectSolidtime.solidtimeProjectId,
+      prepaid: projectSolidtime.prepaid,
+    })
+    .from(projectSolidtime)
+    .where(eq(projectSolidtime.projectId, projectId))
+  const mappedIds = maps.map((m) => m.id)
+  // Prepaid projects' time is already paid for: only a tag puts it on an invoice.
+  const solidtimeIds = maps.filter((m) => !m.prepaid).map((m) => m.id)
 
   const [
     [connection],
@@ -290,20 +357,7 @@ export async function previewInvoice(
     reconcileReport(projectId).then((r) =>
       r.flatMap((p) => p.rows).filter((row) => !row.recorded)
     ),
-    prefix
-      ? db
-          .select({
-            number: xeroInvoice.invoiceNumber,
-            status: xeroInvoice.status,
-          })
-          .from(xeroInvoice)
-          .where(
-            and(
-              eq(xeroInvoice.type, "ACCREC"),
-              sql`starts_with(upper(${xeroInvoice.invoiceNumber}), ${prefix.toUpperCase()})`
-            )
-          )
-      : Promise.resolve([]),
+    prefix ? xeroNumbersUnder(prefix) : Promise.resolve([]),
     ledgerNumbers(projectId),
     lastCompleteSync(),
   ])
@@ -330,6 +384,10 @@ export async function previewInvoice(
     : new Date(0)
   const cutoff = previous ?? startCutoff
 
+  const existing = [...xeroNumbers, ...runNumbers]
+  const invoiceNumber = code ? nextInvoiceNumber(code, existing) : null
+  // An entry tagged with the number this invoice will take goes on it, whenever it was logged.
+  const taggedForThis = invoiceNumber ? taggedWith(invoiceNumber) : sql`false`
   // Time logged after an invoice passed goes on the next one, back to the
   // forecast start. Up to a flagged invoice, and up to the last past invoice
   // the reconcile recorded before the app's first run, is history an invoice
@@ -367,6 +425,8 @@ export async function previewInvoice(
   const loggedLate = and(
     gt(solidtimeTimeEntry.start, lateFloor),
     isNotNull(solidtimeTimeEntry.end),
+    // Time tagged for another invoice belongs to that one.
+    prefix ? sql`not ${taggedForANumber(sql`${prefix}`)}` : undefined,
     ...reconciled
       .filter((r) => appFrom && r.cutoffAt > appFrom)
       .map((r) =>
@@ -379,11 +439,20 @@ export async function previewInvoice(
       )
   )
   const inWindow = and(
-    inArray(solidtimeTimeEntry.projectId, solidtimeIds),
-    or(gt(solidtimeTimeEntry.start, cutoff), deferred(fromInvoice), loggedLate),
-    lte(solidtimeTimeEntry.start, until)
+    lte(solidtimeTimeEntry.start, until),
+    or(
+      and(
+        inArray(solidtimeTimeEntry.projectId, solidtimeIds),
+        or(
+          gt(solidtimeTimeEntry.start, cutoff),
+          deferred(fromInvoice),
+          loggedLate
+        )
+      ),
+      and(inArray(solidtimeTimeEntry.projectId, mappedIds), taggedForThis)
+    )
   )
-  const [windowRows, running, members, stProjects] = solidtimeIds.length
+  const [windowRows, running, members, stProjects] = mappedIds.length
     ? await Promise.all([
         db
           .select({
@@ -392,6 +461,7 @@ export async function previewInvoice(
             projectId: solidtimeTimeEntry.projectId,
             start: solidtimeTimeEntry.start,
             seconds: solidtimeTimeEntry.durationSeconds,
+            tagged: sql<boolean>`${taggedForThis}`,
           })
           .from(solidtimeTimeEntry)
           .where(
@@ -421,7 +491,7 @@ export async function previewInvoice(
         db
           .select({ id: solidtimeProject.id, raw: solidtimeProject.raw })
           .from(solidtimeProject)
-          .where(inArray(solidtimeProject.id, solidtimeIds)),
+          .where(inArray(solidtimeProject.id, mappedIds)),
       ])
     : [[], [], [], []]
 
@@ -434,8 +504,6 @@ export async function previewInvoice(
   )
   const windowFrom =
     previous ?? (earliest ? new Date(earliest.getTime() - MS) : cutoff)
-
-  const existing = [...xeroNumbers, ...runNumbers]
 
   const problems: Problem[] = []
   const problem = (kind: ProblemKind, message: string) =>
@@ -468,7 +536,6 @@ export async function previewInvoice(
   if (!syncedAt || londonDate(syncedAt) < today)
     problem("sync_stale", "Xero and Solidtime have not both synced today.")
 
-  const invoiceNumber = code ? nextInvoiceNumber(code, existing) : null
   if (invoiceNumber)
     try {
       renderTagName(proj.invoiceTagTemplate, {
@@ -560,7 +627,7 @@ export async function previewInvoice(
         ? null
         : difference(priced.totalGbp, solidtimeTotalGbp),
     entries: entryRows.map((e) => ({ id: e.id, seconds: e.seconds })),
-    carriedOver: entryRows.filter((e) => e.start <= cutoff).length,
+    carriedOver: entryRows.filter((e) => e.start <= cutoff && !e.tagged).length,
     warnings,
     problems,
   }

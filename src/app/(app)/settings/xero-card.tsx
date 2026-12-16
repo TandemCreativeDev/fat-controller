@@ -9,8 +9,9 @@ import {
 } from "@/components/ui/card"
 import { xeroConfig, xeroRedirectUri } from "@/lib/xero/config"
 import { getXeroStatus } from "@/lib/xero/status"
+import { ActionForm } from "@/components/action-form"
 import { SyncButton } from "./sync-button"
-import { disconnectXero } from "./xero-actions"
+import { disconnectXero, rebuildPastInvoices } from "./xero-actions"
 
 const when = (d: Date | null | undefined) =>
   d
@@ -105,6 +106,13 @@ export async function XeroCard({
                 {status.inProgress && " · a sync is part-way through"}
               </span>
             </div>
+            <ActionForm
+              action={rebuildPastInvoices}
+              submit="Rebuild past invoices"
+              variant="outline"
+              confirm="Fetch all Solidtime time again and rebuild the ledger for past invoices from scratch? Every invoice you settled is forgotten and matched again automatically. Drafts this app created stay."
+              className="self-start"
+            />
 
             <table className="w-full max-w-md text-sm">
               <tbody>

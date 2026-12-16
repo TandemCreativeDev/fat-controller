@@ -1,6 +1,6 @@
 import "server-only"
 
-import { and, asc, desc, eq, gte, inArray, isNotNull } from "drizzle-orm"
+import { and, asc, desc, eq, gte, inArray, isNotNull, sql } from "drizzle-orm"
 
 import { db } from "@/db"
 import {
@@ -60,6 +60,8 @@ import {
   type StoredBill,
 } from "@/lib/forecast"
 import type { ForecastPackInput } from "@/lib/forecast-pack"
+import { numberPrefix } from "@/lib/invoice"
+import { nextNumberTaggedEntryIds, taggedForANumber } from "@/lib/invoice-store"
 import { reconcileReport } from "@/lib/reconcile-store"
 import { getSettings } from "@/lib/settings-store"
 import type { Settings } from "@/lib/settings"
@@ -320,6 +322,8 @@ export async function loadForecastInput(
     balances,
     cursor,
     reconcile,
+    numberTagged,
+    taggedNext,
   ] = await Promise.all([
     db.select().from(project),
     db.select().from(projectSolidtime),
@@ -401,6 +405,21 @@ export async function loadForecastInput(
         )
       ),
     reconcileReport(),
+    db
+      .selectDistinct({ id: solidtimeTimeEntry.id })
+      .from(solidtimeTimeEntry)
+      .innerJoin(
+        projectSolidtime,
+        eq(projectSolidtime.solidtimeProjectId, solidtimeTimeEntry.projectId)
+      )
+      .innerJoin(project, eq(project.id, projectSolidtime.projectId))
+      .where(
+        and(
+          isNotNull(project.code),
+          taggedForANumber(sql`${project.code} || ${numberPrefix("")}`)
+        )
+      ),
+    nextNumberTaggedEntryIds(),
   ])
 
   const roles = rolesOf(settings)
@@ -455,8 +474,9 @@ export async function loadForecastInput(
     lastXeroSync: cursor[0]?.at ? londonDate(cursor[0].at) : null,
     projects: projects.map((p) => ({
       ...p,
+      // Prepaid time earns nothing more, so it counts as cost only.
       solidtimeProjectIds: projectMaps
-        .filter((m) => m.projectId === p.id)
+        .filter((m) => m.projectId === p.id && !m.prepaid)
         .map((m) => m.solidtimeProjectId),
     })),
     people: people.map((p) => ({
@@ -523,6 +543,8 @@ export async function loadForecastInput(
         .filter((d) => d.runStatus === "released")
         .map((d) => d.timeEntryId),
     ],
+    numberTaggedEntryIds: numberTagged.map((e) => e.id),
+    nextNumberTaggedEntryIds: taggedNext,
     flaggedSentAt: Object.fromEntries(
       reconcile.flatMap((p) => {
         const sent = p.rows

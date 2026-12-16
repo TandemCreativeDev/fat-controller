@@ -9,6 +9,7 @@ import {
   person,
   settings,
   solidtimeMember,
+  solidtimeTag,
   solidtimeTimeEntry,
   vForecastSalesInvoice,
   xeroAccount,
@@ -54,6 +55,7 @@ function timeEntry(n: number, start: Date) {
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000)
 
 let served: ReturnType<typeof timeEntry>[] = []
+let servedTags: { id: string; name: string }[] = []
 let reportedTotal: number | null = null
 let failAtOffset: number | null = null
 
@@ -84,6 +86,8 @@ function mockSolidtime() {
         })
       if (url.pathname.endsWith("/projects"))
         return Response.json({ data: [], meta: { last_page: 1 } })
+      if (url.pathname.endsWith("/tags"))
+        return Response.json({ data: servedTags, meta: { last_page: 1 } })
       expect(url.pathname).toContain("/organizations/org-1/time-entries")
       expect(url.searchParams.get("type")).toBe("work")
       const offset = Number(url.searchParams.get("offset"))
@@ -103,12 +107,13 @@ function mockSolidtime() {
 
 const emptyTables = () =>
   db.execute(
-    sql`truncate solidtime_time_entry, solidtime_member, solidtime_project, person, project, contractor_bill, contractor_payment_exclusion, xero_bank_transaction, xero_bank_transfer, xero_payment, xero_account, account_group, xero_invoice, bank_balance, settings restart identity cascade`
+    sql`truncate solidtime_time_entry, solidtime_tag, solidtime_member, solidtime_project, person, project, contractor_bill, contractor_payment_exclusion, xero_bank_transaction, xero_bank_transfer, xero_payment, xero_account, account_group, xero_invoice, bank_balance, settings restart identity cascade`
   )
 
 beforeEach(async () => {
   await emptyTables()
   served = []
+  servedTags = []
   reportedTotal = null
   failAtOffset = null
   mockSolidtime()
@@ -167,10 +172,10 @@ describe("syncSolidtime", () => {
     expect(await storedIds()).toEqual([id(1)])
   })
 
-  it("backfills on the first sync, then keeps to the rolling window", async () => {
+  it("backfills all history on the first sync, then keeps to the rolling window", async () => {
     await db.insert(settings).values({
       key: "forecast_start_date",
-      value: londonDate(daysAgo(150)),
+      value: londonDate(daysAgo(100)),
     })
     served = [timeEntry(1, daysAgo(150))]
     await syncSolidtime()
@@ -180,6 +185,24 @@ describe("syncSolidtime", () => {
     served = []
     await syncSolidtime()
     expect(await storedIds()).toEqual([id(1)])
+
+    // A full sync fetches all of it again.
+    await syncSolidtime({ full: true })
+    expect(await storedIds()).toEqual([])
+  })
+
+  it("stores tag names and drops the ones Solidtime no longer has", async () => {
+    servedTags = [
+      { id: id(801), name: "client:01/06-12/06" },
+      { id: id(802), name: "meeting" },
+    ]
+    await syncSolidtime()
+    servedTags = [{ id: id(801), name: "client:01/06-12/06" }]
+    await syncSolidtime()
+
+    expect(await db.select({ id: solidtimeTag.id }).from(solidtimeTag)).toEqual(
+      [{ id: id(801) }]
+    )
   })
 
   it("stores members and the token's expiry", async () => {

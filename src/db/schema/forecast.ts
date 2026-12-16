@@ -35,6 +35,13 @@ export const solidtimeMember = pgTable("solidtime_member", {
   syncedAt: tstz("synced_at").notNull().defaultNow(),
 })
 
+/** Tag names, so the tag ids on a time entry can be read. */
+export const solidtimeTag = pgTable("solidtime_tag", {
+  id: uuid("id").primaryKey(),
+  name: text("name").notNull(),
+  syncedAt: tstz("synced_at").notNull().defaultNow(),
+})
+
 /** Names for the mapping screen, so unmapped projects can be flagged by name. */
 export const solidtimeProject = pgTable("solidtime_project", {
   id: uuid("id").primaryKey(),
@@ -121,6 +128,8 @@ export const projectSolidtime = pgTable("project_solidtime", {
   projectId: uuid("project_id")
     .notNull()
     .references(() => project.id, { onDelete: "cascade" }),
+  /** Already paid for: day-rate invoices, drafts and forecast revenue skip its time. */
+  prepaid: boolean("prepaid").notNull().default(false),
 })
 
 export const person = pgTable("person", {

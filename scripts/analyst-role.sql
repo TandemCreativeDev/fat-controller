@@ -46,6 +46,7 @@ GRANT SELECT ON "running_cost_fixed" TO fc_analyst;
 GRANT SELECT ON "running_cost_one_off" TO fc_analyst;
 GRANT SELECT ON "solidtime_member" TO fc_analyst;
 GRANT SELECT ON "solidtime_project" TO fc_analyst;
+GRANT SELECT ON "solidtime_tag" TO fc_analyst;
 GRANT SELECT ON "solidtime_time_entry" TO fc_analyst;
 GRANT SELECT ON "sync_cursor" TO fc_analyst;
 GRANT SELECT ON "sync_run" TO fc_analyst;

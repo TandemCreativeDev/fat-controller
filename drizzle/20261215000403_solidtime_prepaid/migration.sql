@@ -1,0 +1,1 @@
+ALTER TABLE "project_solidtime" ADD COLUMN "prepaid" boolean DEFAULT false NOT NULL;

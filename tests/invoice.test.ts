@@ -10,6 +10,7 @@ import {
   invoiceRunEntry,
   project,
   projectSolidtime,
+  solidtimeTag,
   settings,
   solidtimeMember,
   solidtimeProject,
@@ -35,6 +36,7 @@ vi.hoisted(() => {
 })
 
 const { createInvoice, previewInvoice } = await import("@/lib/invoice-store")
+const { applyReconcileLocked } = await import("@/lib/reconcile-store")
 const { loadForecastInput } = await import("@/lib/forecast-store")
 const { getSettings } = await import("@/lib/settings-store")
 const { retagRun } = await import("@/lib/solidtime/tags")
@@ -248,15 +250,13 @@ async function addXeroInvoice(
 }
 
 const addItem = (code: string, salesUnitPrice = "400.0000") =>
-  db
-    .insert(xeroItem)
-    .values({
-      itemId: randomUUID(),
-      code,
-      isSold: true,
-      salesUnitPrice,
-      raw: {},
-    })
+  db.insert(xeroItem).values({
+    itemId: randomUUID(),
+    code,
+    isSold: true,
+    salesUnitPrice,
+    raw: {},
+  })
 
 const fresh = () => previewInvoice(projectId, UNTIL)
 const kinds = (p: Awaited<ReturnType<typeof fresh>>) =>
@@ -274,7 +274,7 @@ const runRows = () => db.select().from(invoiceRunEntry)
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate invoice_run, invoice_run_entry, project, project_solidtime, solidtime_time_entry, solidtime_member, solidtime_project, xero_connection, xero_item, xero_invoice, xero_invoice_line, sync_cursor, sync_run, sync_lock, settings, "user" restart identity cascade`
+    sql`truncate invoice_run, invoice_run_entry, project, project_solidtime, solidtime_time_entry, solidtime_tag, solidtime_member, solidtime_project, xero_connection, xero_item, xero_invoice, xero_invoice_line, sync_cursor, sync_run, sync_lock, settings, "user" restart identity cascade`
   )
   entryCount = 0
   calls = []
@@ -341,6 +341,133 @@ beforeEach(async () => {
 afterAll(async () => {
   vi.unstubAllGlobals()
   await pool.end()
+})
+
+describe("previewInvoice: prepaid time and tags", () => {
+  it("leaves out a prepaid Solidtime project's time", async () => {
+    await db
+      .insert(projectSolidtime)
+      .values({
+        solidtimeProjectId: ST_OTHER_PROJECT,
+        projectId,
+        prepaid: true,
+      })
+    const billed = await addEntry({ start: "2026-03-15T09:00:00Z" })
+    await addEntry({
+      start: "2026-03-15T11:00:00Z",
+      projectId: ST_OTHER_PROJECT,
+    })
+
+    expect((await fresh()).entries.map((e) => e.id)).toEqual([billed])
+  })
+
+  it("bills an entry tagged with the number it will take, even one before the window", async () => {
+    await addRun({ cutoffAt: "2026-03-10T17:00:00Z", number: "99-901-I01" })
+    const tagged = await addEntry({ start: "2026-03-09T09:00:00Z" })
+    await db.insert(solidtimeTag).values({ id: id(8, 1), name: "99-901-I02" })
+    await db
+      .update(solidtimeTimeEntry)
+      .set({ raw: { tags: [id(8, 1)] } })
+      .where(eq(solidtimeTimeEntry.id, tagged))
+
+    const preview = await fresh()
+
+    expect(preview.invoiceNumber).toBe("99-901-I02")
+    expect(preview.entries.map((e) => e.id)).toEqual([tagged])
+    expect(preview.carriedOver).toBe(0)
+  })
+
+  it("leaves out late time that is prepaid or tagged for another invoice", async () => {
+    await db.insert(projectSolidtime).values({
+      solidtimeProjectId: ST_OTHER_PROJECT,
+      projectId,
+      prepaid: true,
+    })
+    await addRun({ cutoffAt: "2026-03-10T17:00:00Z", number: "99-901-I01" })
+    await db.insert(solidtimeTag).values([
+      { id: id(8, 1), name: "99-901-i01" },
+      { id: id(8, 2), name: "99-901-I07" },
+      { id: id(8, 3), name: "99-901-Internal" },
+    ])
+    const tagWith = (entryId: string, tagId: string) =>
+      db
+        .update(solidtimeTimeEntry)
+        .set({ raw: { tags: [tagId] } })
+        .where(eq(solidtimeTimeEntry.id, entryId))
+    const past = await addEntry({ start: "2026-03-09T09:00:00Z" })
+    await tagWith(past, id(8, 1))
+    const unraised = await addEntry({ start: "2026-03-09T10:00:00Z" })
+    await tagWith(unraised, id(8, 2))
+    const ordinary = await addEntry({ start: "2026-03-09T11:00:00Z" })
+    await tagWith(ordinary, id(8, 3))
+    await addEntry({
+      start: "2026-03-09T12:00:00Z",
+      projectId: ST_OTHER_PROJECT,
+    })
+
+    const preview = await fresh()
+
+    expect(preview.entries.map((e) => e.id)).toEqual([ordinary])
+    expect(preview.carriedOver).toBe(1)
+  })
+
+  it("bills an entry tagged for the next number though logged in a past invoice's window, which the reconcile leaves alone", async () => {
+    const matched = await addEntry({
+      start: "2026-03-12T09:00:00Z",
+      seconds: 7.5 * HOUR,
+    })
+    const tagged = await addEntry({
+      start: "2026-03-13T09:00:00Z",
+      seconds: HOUR / 4,
+    })
+    const pastInvoice = await addXeroInvoice(
+      "99-901-I01",
+      "2026-03-14",
+      randomUUID(),
+      "1"
+    )
+    await db.insert(solidtimeTag).values({ id: id(8, 1), name: "99-901-i02" })
+    await db
+      .update(solidtimeTimeEntry)
+      .set({ raw: { tags: [id(8, 1)] } })
+      .where(eq(solidtimeTimeEntry.id, tagged))
+
+    const preview = await fresh()
+    await applyReconcileLocked()
+
+    expect(preview.invoiceNumber).toBe("99-901-I02")
+    expect(preview.entries.map((e) => e.id)).toEqual([tagged])
+    const [run] = await runs()
+    expect(run.xeroInvoiceId).toBe(pastInvoice)
+    expect((await runRows()).map((r) => r.timeEntryId)).toEqual([matched])
+  })
+
+  it("rebuilds a past invoice's run once an entry on it is tagged for the next number, so the draft bills it", async () => {
+    const matched = await addEntry({
+      start: "2026-03-12T09:00:00Z",
+      seconds: 7.5 * HOUR,
+    })
+    const retagged = await addEntry({
+      start: "2026-03-13T09:00:00Z",
+      seconds: HOUR / 4,
+    })
+    await addXeroInvoice("99-901-I01", "2026-03-14", randomUUID(), "1")
+    await applyReconcileLocked()
+    expect((await runRows()).map((r) => r.timeEntryId).sort()).toEqual(
+      [matched, retagged].sort()
+    )
+    await db.insert(solidtimeTag).values({ id: id(8, 1), name: "99-901-I02" })
+    await db
+      .update(solidtimeTimeEntry)
+      .set({ raw: { tags: [id(8, 1)] } })
+      .where(eq(solidtimeTimeEntry.id, retagged))
+
+    expect(await applyReconcileLocked()).toEqual({ recorded: 1, removed: 1 })
+
+    expect((await runRows()).map((r) => r.timeEntryId)).toEqual([matched])
+    expect((await fresh()).entries.map((e) => e.id)).toEqual([retagged])
+    expect(await applyReconcileLocked()).toEqual({ recorded: 0, removed: 0 })
+  })
 })
 
 describe("previewInvoice: the window", () => {
@@ -680,6 +807,30 @@ describe("the forecast's next invoice", () => {
     await addEntry({ start: "2025-12-31T09:00:00Z" })
     // Logged late, inside the run's window: billed next.
     await addEntry({ start: "2026-03-09T09:00:00Z", seconds: 3.75 * HOUR })
+    // Logged late but tagged for another invoice: never billed here.
+    const tagged = await addEntry({ start: "2026-03-09T10:00:00Z" })
+    await db.insert(solidtimeTag).values({ id: id(9, 1), name: "99-901-I05" })
+    await db
+      .update(solidtimeTimeEntry)
+      .set({ raw: { tags: [id(9, 1)] } })
+      .where(eq(solidtimeTimeEntry.id, tagged))
+    // Tagged for the next number: billed whenever logged, prepaid or not.
+    await db.insert(projectSolidtime).values({
+      solidtimeProjectId: ST_OTHER_PROJECT,
+      projectId,
+      prepaid: true,
+    })
+    await db.insert(solidtimeTag).values({ id: id(9, 2), name: "99-901-I02" })
+    for (const o of [
+      { start: "2025-12-30T09:00:00Z" },
+      { start: "2026-03-12T09:00:00Z", projectId: ST_OTHER_PROJECT },
+    ]) {
+      const next = await addEntry({ ...o, seconds: 3.75 * HOUR })
+      await db
+        .update(solidtimeTimeEntry)
+        .set({ raw: { tags: [id(9, 2)] } })
+        .where(eq(solidtimeTimeEntry.id, next))
+    }
     await addEntry({ start: "2026-03-15T09:00:00Z", seconds: 7.5 * HOUR })
     await addEntry({ start: "2026-03-16T09:00:00Z", seconds: 3.75 * HOUR })
     await addEntry({ start: "2026-03-17T09:00:00Z", running: true })
@@ -707,7 +858,7 @@ describe("the forecast's next invoice", () => {
       (i) => i.projectId === projectId && i.status === "forecast"
     )
 
-    expect(preview.totalDays).toBe("2.0000")
+    expect(preview.totalDays).toBe("3.0000")
     expect(preview.carriedOver).toBe(1)
     expect(next).toMatchObject({
       status: "forecast",

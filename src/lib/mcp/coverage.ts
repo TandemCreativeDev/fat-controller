@@ -814,6 +814,7 @@ export const SETTINGS: Record<SettingKey, true | Hidden> = {
   ct_associated_companies: true,
   ct_paid_years: true,
   solidtime_token_expires_at: { hidden: "Integration internals." },
+  solidtime_history_synced_at: { hidden: "Integration internals." },
 }
 
 export const isHidden = (v: unknown): v is Hidden =>

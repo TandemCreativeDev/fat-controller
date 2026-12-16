@@ -163,6 +163,10 @@ function sequenceOf(number: string | null, prefix: string): number | null {
   return /^\d+$/.test(digits) ? Number(digits) : null
 }
 
+/** Whether the text is an invoice number under the prefix: the prefix, in any case, then digits only. */
+export const isNumberUnder = (text: string, prefix: string) =>
+  sequenceOf(text, prefix) !== null
+
 export type NumberedInvoice = { number: string | null; status: string }
 
 /**

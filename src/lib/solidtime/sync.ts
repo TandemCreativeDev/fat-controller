@@ -1,12 +1,13 @@
 import "server-only"
 
-import { and, gte, lt, min, notInArray, sql } from "drizzle-orm"
+import { and, gte, lt, notInArray, sql } from "drizzle-orm"
 import type { z } from "zod"
 
 import { db } from "@/db"
 import {
   solidtimeMember,
   solidtimeProject,
+  solidtimeTag,
   solidtimeTimeEntry,
 } from "@/db/schema"
 import { env } from "@/env"
@@ -21,6 +22,7 @@ import {
   soonestExpiry,
   solidtimeInstant,
   syncWindow,
+  tagPageSchema,
   timeEntryPageSchema,
 } from "./records"
 
@@ -69,8 +71,11 @@ async function get<S extends z.ZodType>(
   return schema.parse(await res.json())
 }
 
-/** Bring members, projects, the token's expiry and time entries up to date. */
-export async function syncSolidtime(): Promise<{
+/**
+ * Bring members, projects, tags, the token's expiry and time entries up to
+ * date. `full` fetches every entry again, not just the rolling window.
+ */
+export async function syncSolidtime({ full = false } = {}): Promise<{
   rows: number
   calls: number
 }> {
@@ -94,7 +99,7 @@ export async function syncSolidtime(): Promise<{
   for (let page = 1; ; page++) {
     const body = await get(
       `${org}/projects`,
-      { page },
+      { page, archived: "all" },
       projectPageSchema,
       count
     )
@@ -102,15 +107,16 @@ export async function syncSolidtime(): Promise<{
     if (page >= (body.meta?.last_page ?? 1) || body.data.length === 0) break
   }
 
-  const [{ earliest }] = await db
-    .select({ earliest: min(solidtimeTimeEntry.start) })
-    .from(solidtimeTimeEntry)
+  const tags: z.infer<typeof tagPageSchema>["data"] = []
+  for (let page = 1; ; page++) {
+    const body = await get(`${org}/tags`, { page }, tagPageSchema, count)
+    tags.push(...body.data)
+    if (page >= (body.meta?.last_page ?? 1) || body.data.length === 0) break
+  }
+
   const settings = await getSettings()
-  const window = syncWindow({
-    today: londonDate(new Date()),
-    startDate: settings.forecast_start_date,
-    earliestStored: earliest ? londonDate(new Date(earliest)) : null,
-  })
+  const historySynced = !full && settings.solidtime_history_synced_at !== null
+  const window = syncWindow({ today: londonDate(new Date()), historySynced })
 
   // Fetch everything first: nothing is written unless the whole fetch succeeds.
   const entries: z.infer<typeof timeEntryPageSchema>["data"] = []
@@ -175,6 +181,22 @@ export async function syncSolidtime(): Promise<{
             syncedAt: new Date(),
           },
         })
+    for (const t of tags)
+      await tx
+        .insert(solidtimeTag)
+        .values({ id: t.id, name: t.name })
+        .onConflictDoUpdate({
+          target: solidtimeTag.id,
+          set: { name: t.name, syncedAt: new Date() },
+        })
+    await tx.delete(solidtimeTag).where(
+      tags.length
+        ? notInArray(
+            solidtimeTag.id,
+            tags.map((t) => t.id)
+          )
+        : undefined
+    )
 
     const unique = [...new Map(entries.map((e) => [e.id, e])).values()]
     for (let i = 0; i < unique.length; i += WRITE_BATCH) {
@@ -210,6 +232,11 @@ export async function syncSolidtime(): Promise<{
           : inWindow
       )
   })
+  if (!historySynced)
+    await saveSystemSetting(
+      "solidtime_history_synced_at",
+      new Date().toISOString()
+    )
 
   return { rows: entries.length, calls }
 }

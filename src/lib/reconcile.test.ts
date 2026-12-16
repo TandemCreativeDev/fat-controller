@@ -588,3 +588,169 @@ describe("reconcileDecided", () => {
     expect(forNumber(results, "99-901-I01").outcome).toBe("matched")
   })
 })
+
+describe("reconcile with prepaid time", () => {
+  it("leaves prepaid time off a day-rate invoice but gives it to a fixed-fee one", () => {
+    const [paid, prepaid, later, laterPrepaid] = days("e", 3, 4)
+    const results = reconcile(
+      input({
+        entries: [
+          paid,
+          { ...prepaid, prepaid: true },
+          later,
+          { ...laterPrepaid, prepaid: true },
+        ],
+        invoices: [
+          sent("99-901-I01", 4, text("Fixed fee, part 1")),
+          sent("99-901-I02", 7, dayLine("DEV-DAY", "1")),
+        ],
+      })
+    )
+
+    expect(forNumber(results, "99-901-I01").entryIds).toEqual([
+      paid.id,
+      prepaid.id,
+    ])
+    expect(forNumber(results, "99-901-I02")).toMatchObject({
+      outcome: "matched",
+      entryIds: [later.id],
+    })
+  })
+})
+
+describe("reconcile with invoice-number tags", () => {
+  it("bills a tagged entry on its invoice, wherever it was logged", () => {
+    const [early, onTime] = days("e", 3, 2)
+    const results = reconcile(
+      input({
+        entries: [{ ...early, tags: ["meeting", "99-901-i02"] }, onTime],
+        invoices: [
+          sent("99-901-I01", 7, dayLine("DEV-DAY", "1")),
+          sent("99-901-I02", 14, dayLine("DEV-DAY", "1")),
+        ],
+      })
+    )
+
+    expect(results.map((r) => [r.number, r.outcome, r.entryIds])).toEqual([
+      ["99-901-I01", "matched", [onTime.id]],
+      ["99-901-I02", "matched", [early.id]],
+    ])
+  })
+
+  it("gives an invoice with tagged entries only those, leaving older untagged time unbilled", () => {
+    const [billedElsewhere, tagged] = days("e", 3, 2)
+    const results = reconcile(
+      input({
+        entries: [billedElsewhere, { ...tagged, tags: ["99-901-I01"] }],
+        invoices: [sent("99-901-I01", 7, dayLine("DEV-DAY", "1"))],
+      })
+    )
+
+    expect(results[0]).toMatchObject({
+      outcome: "matched",
+      entryIds: [tagged.id],
+    })
+  })
+
+  it("keeps tagged entries out of a director's window for another invoice", () => {
+    const [tagged, untagged] = days("e", 3, 2)
+    const results = reconcileDecided(
+      input({
+        entries: [{ ...tagged, tags: ["99-901-I02"] }, untagged],
+        invoices: [
+          sent("99-901-I01", 7, dayLine("DEV-DAY", "5")),
+          sent("99-901-I02", 14, dayLine("DEV-DAY", "1")),
+        ],
+      }),
+      new Map([
+        [
+          "id-99-901-I01",
+          { kind: "window", from: "2025-03-01", to: "2025-03-07" },
+        ],
+      ])
+    )
+
+    expect(forNumber(results, "99-901-I01").entryIds).toEqual([untagged.id])
+    expect(forNumber(results, "99-901-I01").figure).toEqual({
+      invoiced: "5.0000",
+      tracked: "1.0000",
+      difference: "4.0000",
+    })
+    expect(forNumber(results, "99-901-I02").entryIds).toEqual([tagged.id])
+  })
+
+  describe("on an invoice a director settled", () => {
+    const [inWindow, late, next] = days("e", 3, 3)
+    const settledInput = (nextDays: string) =>
+      input({
+        entries: [inWindow, { ...late, tags: ["99-901-i01"] }, next],
+        invoices: [
+          sent("99-901-I01", 4, dayLine("DEV-DAY", "5")),
+          sent("99-901-I02", 14, dayLine("DEV-DAY", nextDays)),
+        ],
+      })
+
+    it("keeps an entry tagged with its number on it when a window settles it", () => {
+      const results = reconcileDecided(
+        settledInput("1"),
+        new Map([
+          [
+            "id-99-901-I01",
+            { kind: "window", from: "2025-03-01", to: "2025-03-03" },
+          ],
+        ])
+      )
+
+      expect(forNumber(results, "99-901-I01").entryIds).toEqual([
+        inWindow.id,
+        late.id,
+      ])
+      expect(forNumber(results, "99-901-I02").entryIds).toEqual([next.id])
+    })
+
+    it("gives an entry tagged with its number to no other invoice when skipped", () => {
+      const results = reconcileDecided(
+        settledInput("2"),
+        new Map([["id-99-901-I01", { kind: "skip", from: null, to: null }]])
+      )
+
+      expect(forNumber(results, "99-901-I01").entryIds).toEqual([])
+      expect(forNumber(results, "99-901-I02")).toMatchObject({
+        outcome: "matched",
+        entryIds: [inWindow.id, next.id],
+      })
+    })
+  })
+
+  it("keeps an entry tagged for a number not yet raised out of an untagged invoice's window", () => {
+    const [untagged, forNext] = days("e", 3, 2)
+    const results = reconcile(
+      input({
+        entries: [untagged, { ...forNext, tags: ["99-901-i02"] }],
+        invoices: [sent("99-901-I01", 7, dayLine("DEV-DAY", "1"))],
+        numberPrefix: "99-901-I",
+      })
+    )
+
+    expect(results[0]).toMatchObject({
+      outcome: "matched",
+      entryIds: [untagged.id],
+    })
+  })
+
+  it("reads a tag of the prefix and words as an ordinary tag", () => {
+    const [untagged, internal] = days("e", 3, 2)
+    const results = reconcile(
+      input({
+        entries: [untagged, { ...internal, tags: ["99-901-Internal"] }],
+        invoices: [sent("99-901-I01", 7, dayLine("DEV-DAY", "2"))],
+        numberPrefix: "99-901-I",
+      })
+    )
+
+    expect(results[0]).toMatchObject({
+      outcome: "matched",
+      entryIds: [untagged.id, internal.id],
+    })
+  })
+})

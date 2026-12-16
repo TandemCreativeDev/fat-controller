@@ -658,6 +658,10 @@ export type ForecastInput = {
   freedEntryIds?: string[]
   /** Per project, the latest sent time of its flagged invoices: a freed entry that started by then is left to them. */
   flaggedSentAt?: Record<string, string>
+  /** Entries tagged for an invoice under their project's code: time logged late among them belongs to that invoice. */
+  numberTaggedEntryIds?: string[]
+  /** Per project, the entries tagged with the number its next invoice will take. */
+  nextNumberTaggedEntryIds?: Record<string, string[]>
   overrides: OverrideInput[]
   /** Classified lines from at least three complete months before this one. */
   cash: CashLine[]
@@ -1022,13 +1026,15 @@ function unbilledDays(
   const deferred = new Set(runs.flatMap((r) => r.deferredEntryIds))
   const freed = new Set(input.freedEntryIds ?? [])
   const flaggedAt = input.flaggedSentAt?.[project.id]
+  const numbered = new Set(input.numberTaggedEntryIds ?? [])
+  const taggedNext = new Set(input.nextNumberTaggedEntryIds?.[project.id] ?? [])
   const late = lateBillable(input, project.id)
   const afterHold = (e: TimeEntryInput) =>
     !flaggedAt || new Date(e.start) > new Date(flaggedAt)
   const billable = (e: TimeEntryInput) =>
     deferred.has(e.id) ||
     (freed.has(e.id) && afterHold(e)) ||
-    (late(e) && afterHold(e))
+    (late(e) && afterHold(e) && !numbered.has(e.id))
   const perDay = new D(input.settings.hoursPerDay).times(SECONDS_PER_HOUR)
   const out = new Map<string, Dec>()
   for (const e of input.entries) {
@@ -1037,9 +1043,11 @@ function unbilledDays(
       e.running ||
       e.seconds <= 0 ||
       e.date > to ||
-      (start <= cutoff && !billable(e)) ||
-      !e.projectId ||
-      !project.solidtimeProjectIds.includes(e.projectId) ||
+      // Tagged for the next number, it goes on that invoice whenever it was logged, prepaid or not.
+      (!taggedNext.has(e.id) &&
+        ((start <= cutoff && !billable(e)) ||
+          !e.projectId ||
+          !project.solidtimeProjectIds.includes(e.projectId))) ||
       billed.has(e.id)
     )
       continue

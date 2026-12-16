@@ -46,6 +46,12 @@ export const projectPageSchema = z.object({
   meta: lastPage,
 })
 
+export const tagSchema = z.looseObject({ id: z.string(), name: z.string() })
+export const tagPageSchema = z.object({
+  data: z.array(tagSchema),
+  meta: lastPage,
+})
+
 export const apiTokensSchema = z.object({
   data: z.array(
     z.looseObject({
@@ -106,21 +112,14 @@ export const solidtimeInstant = (d: Date) =>
 
 /**
  * The window to replace: a rolling 90 days, ending at tomorrow's London midnight.
- * It reaches back further whenever nothing is stored from the forecast's start date:
- * the first sync, or a start date moved earlier. With no start date set yet, it
- * fetches everything, so a date chosen later still has its hours.
+ * Until every entry has been fetched once it reaches back to the start of
+ * Solidtime's history, so past invoices can be matched to the time they billed.
  */
-export function syncWindow(args: {
-  today: string
-  startDate: string | null
-  earliestStored: string | null
-}): { from: Date; to: Date } {
-  const rolling = addDays(args.today, -90)
-  const backfillTo = args.startDate ?? "2000-01-01"
-  const needsBackfill =
-    args.earliestStored === null ||
-    (args.startDate !== null && args.earliestStored > args.startDate)
-  const from = needsBackfill && backfillTo < rolling ? backfillTo : rolling
+export function syncWindow(args: { today: string; historySynced: boolean }): {
+  from: Date
+  to: Date
+} {
+  const from = args.historySynced ? addDays(args.today, -90) : "2000-01-01"
   return {
     from: londonMidnight(from),
     to: londonMidnight(addDays(args.today, 1)),

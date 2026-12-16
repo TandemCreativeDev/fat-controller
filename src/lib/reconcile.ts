@@ -2,7 +2,12 @@ import Decimal from "decimal.js"
 import { z } from "zod"
 
 import { addDays } from "@/lib/forecast"
-import { groupSeconds, priceLines, type LineSplit } from "@/lib/invoice"
+import {
+  groupSeconds,
+  isNumberUnder,
+  priceLines,
+  type LineSplit,
+} from "@/lib/invoice"
 import { londonMidnight } from "@/lib/solidtime/records"
 
 /**
@@ -58,6 +63,10 @@ export type ReconcileEntry = {
   userId: string
   /** Never read: every entry counts, billable or not. */
   billable: boolean
+  /** Names of the entry's tags. One that is an invoice's number puts the entry on that invoice. */
+  tags?: string[]
+  /** On a prepaid Solidtime project: a day-rate invoice leaves it out unless tagged for it. */
+  prepaid?: boolean
 }
 
 export type ReconcileProject = {
@@ -76,6 +85,8 @@ export type ReconcileInput = {
   /** Entries other runs already billed. */
   ledgerEntryIds: ReadonlySet<string>
   catalogue: { code: string; name: string | null }[]
+  /** The project's invoice-number prefix: a tag of it and digits names an invoice, raised or not. */
+  numberPrefix?: string
 }
 
 export type Decision = {
@@ -195,6 +206,55 @@ const inWindow = (pool: ReconcileEntry[], from: Date | null, to: Date) =>
       (from === null || e.start > from) && e.start.getTime() <= to.getTime()
   )
 
+const upper = (s: string) => s.toUpperCase()
+
+export type NumberTag = (tag: string) => boolean
+
+/** Whether a tag on the entry names an invoice. */
+const taggedFor = (e: ReconcileEntry, isNumber: NumberTag) =>
+  (e.tags ?? []).some(isNumber)
+
+/** A tag naming one of the numbers, or any number under the prefix (the prefix, then digits). */
+export function numberTag(numbers: string[], prefix?: string): NumberTag {
+  const named = new Set(numbers.map(upper))
+  return (t) =>
+    named.has(upper(t)) || (prefix !== undefined && isNumberUnder(t, prefix))
+}
+
+const inputNumberTag = (input: ReconcileInput) =>
+  numberTag(
+    input.invoices.map((i) => i.number),
+    input.numberPrefix
+  )
+
+const ownNumber =
+  (inv: ReconcileInvoice): NumberTag =>
+  (t) =>
+    upper(t) === upper(inv.number)
+
+/**
+ * The entries an invoice billed: those tagged with its number when any are,
+ * else the untagged ones in its window, leaving out prepaid time when the
+ * invoice bills by the day.
+ */
+function billedBy(
+  inv: ReconcileInvoice,
+  pool: ReconcileEntry[],
+  isNumber: NumberTag,
+  from: Date | null,
+  to: Date,
+  m: Matcher
+): ReconcileEntry[] {
+  const tagged = pool.filter((e) => taggedFor(e, ownNumber(inv)))
+  if (tagged.length) return tagged
+  const byDay = inv.lines.some(m.isDayRate)
+  return inWindow(
+    pool.filter((e) => !taggedFor(e, isNumber) && !(byDay && e.prepaid)),
+    from,
+    to
+  )
+}
+
 function trackedDays(entries: ReconcileEntry[], p: ReconcileProject): string {
   return priceLines(
     groupSeconds(
@@ -208,6 +268,24 @@ function trackedDays(entries: ReconcileEntry[], p: ReconcileProject): string {
       maxDays: null,
     }
   ).totalDays
+}
+
+/** Days the invoice's day-rate lines billed against the days the entries add up to; null without such lines. */
+function figureOf(
+  inv: ReconcileInvoice,
+  entries: ReconcileEntry[],
+  project: ReconcileProject,
+  m: Matcher
+): DaysFigure | null {
+  const lines = inv.lines.filter(m.isDayRate)
+  if (lines.length === 0) return null
+  const invoiced = lines.reduce((t, l) => t.plus(l.days ?? 0), new D(0))
+  const tracked = new D(trackedDays(entries, project))
+  return {
+    invoiced: invoiced.toFixed(4),
+    tracked: tracked.toFixed(4),
+    difference: invoiced.minus(tracked).toFixed(4),
+  }
 }
 
 function reconcileOne(
@@ -243,18 +321,7 @@ function reconcileOne(
   })
 
   const tolerance = new D(input.project.rounding)
-  if (dayRateLines.length > 0) {
-    const invoiced = dayRateLines.reduce(
-      (t, l) => t.plus(l.days ?? 0),
-      new D(0)
-    )
-    const tracked = new D(trackedDays(window, input.project))
-    res.figure = {
-      invoiced: invoiced.toFixed(4),
-      tracked: tracked.toFixed(4),
-      difference: invoiced.minus(tracked).toFixed(4),
-    }
-  }
+  res.figure = figureOf(inv, window, input.project, m)
   if (other.length > 0)
     return flag(
       `item is not a day-rate item: ${other.map((l) => l.itemCode).join(", ")}`
@@ -269,10 +336,16 @@ function reconcileOne(
 /**
  * Match past invoices to the time entries they billed, in the order they were
  * sent. Each takes the unassigned finished entries in `(previous sent, this
- * sent]`. Invoices that bill nothing are skipped and close no window; a flagged
+ * sent]`, except that an entry tagged with an invoice's number goes to that
+ * invoice whenever it was logged, and an invoice with tagged entries takes only
+ * those. A tag of the project's prefix and digits, for a number not yet raised,
+ * keeps its entry out of every window. Invoices that bill nothing are skipped and close no window; a flagged
  * invoice still closes its window but takes no entries.
  */
-export function reconcile(input: ReconcileInput): ReconcileResult[] {
+export function reconcile(
+  input: ReconcileInput,
+  isNumber: NumberTag = inputNumberTag(input)
+): ReconcileResult[] {
   const m = matcher(input.project, input.catalogue)
   const pool = unassigned(input, input.ledgerEntryIds)
   const results: ReconcileResult[] = []
@@ -304,7 +377,7 @@ export function reconcile(input: ReconcileInput): ReconcileResult[] {
       reconcileOne(
         inv,
         previous,
-        inWindow(pool, previous, sentTime(inv)),
+        billedBy(inv, pool, isNumber, previous, sentTime(inv), m),
         input,
         m
       )
@@ -316,9 +389,10 @@ export function reconcile(input: ReconcileInput): ReconcileResult[] {
 
 /**
  * `reconcile` with a director's decisions, keyed by Xero invoice id. A skip or a
- * window takes the invoice out of the matching, so its time falls to the next
- * invoice unless a window claims it. A lump sum keeps the invoice's own window
- * whatever its figures say.
+ * window takes the invoice out of the matching, so its untagged time falls to
+ * the next invoice unless a window claims it; time tagged with its number stays
+ * on it (a window takes it) or on no invoice (a skip). A lump sum keeps the
+ * invoice's own window whatever its figures say.
  */
 export function reconcileDecided(
   input: ReconcileInput,
@@ -327,6 +401,8 @@ export function reconcileDecided(
   const assigned = new Set(input.ledgerEntryIds)
   const pool = unassigned(input, assigned)
   const sorted = sortedBySent(input.invoices)
+  const isNumber = inputNumberTag(input)
+  const m = matcher(input.project, input.catalogue)
 
   const remaining: ReconcileInvoice[] = []
   const results: ReconcileResult[] = []
@@ -338,15 +414,19 @@ export function reconcileDecided(
     }
     const windowFrom = d.from ? londonMidnight(d.from) : null
     const windowTo = d.to ? endOfLondonDay(d.to) : sentTime(inv)
-    const entryIds: string[] = []
+    const taken: ReconcileEntry[] = []
+    const byDay = inv.lines.some(m.isDayRate)
     if (d.kind === "window" && windowFrom)
       for (const e of pool)
         if (
           !assigned.has(e.id) &&
-          e.start >= windowFrom &&
-          e.start <= windowTo
+          (taggedFor(e, ownNumber(inv)) ||
+            (!taggedFor(e, isNumber) &&
+              !(byDay && e.prepaid) &&
+              e.start >= windowFrom &&
+              e.start <= windowTo))
         ) {
-          entryIds.push(e.id)
+          taken.push(e)
           assigned.add(e.id)
         }
     results.push({
@@ -358,8 +438,9 @@ export function reconcileDecided(
       windowFrom,
       windowTo,
       sentAt: sentTime(inv),
-      figure: null,
-      entryIds,
+      figure:
+        d.kind === "window" ? figureOf(inv, taken, input.project, m) : null,
+      entryIds: taken.map((e) => e.id),
       decision: d.kind,
     })
   }
@@ -370,16 +451,21 @@ export function reconcileDecided(
     ledgerEntryIds: assigned,
   }
   const restPool = unassigned(rest, assigned)
-  for (const res of reconcile(rest)) {
+  for (const res of reconcile(rest, isNumber)) {
     const d = decisions.get(res.invoiceId)
     if (d && res.outcome === "flagged")
       results.push({
         ...res,
         outcome: "resolved",
         decision: d.kind,
-        entryIds: inWindow(restPool, res.windowFrom, res.windowTo).map(
-          (e) => e.id
-        ),
+        entryIds: billedBy(
+          sorted.find((i) => i.id === res.invoiceId)!,
+          restPool,
+          isNumber,
+          res.windowFrom,
+          res.windowTo,
+          m
+        ).map((e) => e.id),
       })
     else results.push(res)
   }

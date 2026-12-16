@@ -8,16 +8,16 @@ One Postgres database: Docker Postgres 17 locally, Neon in production, both reac
 
 The schema falls into these areas, one file each under `src/db/schema`:
 
-| File                                                  | Holds                                                                                         |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `app.ts`                                              | `settings`: app-wide key/value settings.                                                      |
-| `auth.ts`                                             | Better Auth's `user`, `session`, `account`, `verification` and `rate_limit`.                  |
-| `oauth.ts`                                            | The MCP analyst's OAuth server (clients, tokens, consents) and `mcp_call`, its call log.      |
-| `xero.ts`                                             | The Xero connection, the sync's run, lock and cursors, and the raw Xero caches (`xero_*`).    |
-| `pnl.ts`                                              | `account_group` (how each Xero account is grouped), `xero_pnl_line` and the monthly P&L view. |
-| `ledger.ts`, `clients.ts`, `reporting.ts`, `staff.ts` | SQL views over the Xero caches that the dashboards read.                                      |
-| `forecast.ts`                                         | The Solidtime caches, projects, people, pay rates and the forecast's inputs and snapshots.    |
-| `invoicing.ts`                                        | The invoice ledger: which time each invoice run billed (section 3a).                          |
+| File                                                  | Holds                                                                                                                                  |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `app.ts`                                              | `settings`: app-wide key/value settings.                                                                                               |
+| `auth.ts`                                             | Better Auth's `user`, `session`, `account`, `verification` and `rate_limit`.                                                           |
+| `oauth.ts`                                            | The MCP analyst's OAuth server (clients, tokens, consents) and `mcp_call`, its call log.                                               |
+| `xero.ts`                                             | The Xero connection, the sync's run, lock and cursors, and the raw Xero caches (`xero_*`).                                             |
+| `pnl.ts`                                              | `account_group` (how each Xero account is grouped), `xero_pnl_line` and the monthly P&L view.                                          |
+| `ledger.ts`, `clients.ts`, `reporting.ts`, `staff.ts` | SQL views over the Xero caches that the dashboards read.                                                                               |
+| `forecast.ts`                                         | The Solidtime caches (`solidtime_*`, `solidtime_tag` among them), projects, people, pay rates and the forecast's inputs and snapshots. |
+| `invoicing.ts`                                        | The invoice ledger: which time each invoice run billed (section 3a).                                                                   |
 
 ---
 
@@ -150,8 +150,9 @@ The ledger links to things the app does not own, and none of those links is a fo
 - `invoice_run_released_entry.time_entry_id` to `solidtime_time_entry`, for the same reason: the release record must outlive an entry deleted in Solidtime, which is then simply never billed again.
 - `invoice_run.xero_invoice_id` to `xero_invoice.invoice_id`: the run records the invoice when `POST /Invoices` returns, and the invoice cache only has it after the next sync.
 - `project.xero_item_code` to `xero_item.code`: the sync replaces the whole items cache on every run, and a code can move between items or vanish from Xero.
+- `solidtime_time_entry.raw->'tags'` to `solidtime_tag.id`: the entry's tags are a jsonb array of Solidtime tag ids, resolved to names through `solidtime_tag`, a replaceable cache the Solidtime sync refills and prunes. A tag id with no cached name is simply not read as an invoice number.
 
-One link into a cache is a foreign key, on purpose: `reconcile_decision.xero_invoice_id` to `xero_invoice.invoice_id`, `ON DELETE CASCADE`. A decision only means something for an invoice the app has synced, and the sync only upserts `xero_invoice` rows (it replaces an invoice's lines, never the invoice), so the cascade fires only when an invoice is deleted outright, and then its decision has nothing left to answer for.
+One link into a cache is a foreign key, on purpose: `reconcile_decision.xero_invoice_id` to `xero_invoice.invoice_id`, `ON DELETE CASCADE`. A decision only means something for an invoice the app has synced, and the sync only upserts `xero_invoice` rows (it replaces an invoice's lines, never the invoice), so the cascade fires only when an invoice is deleted outright, and then its decision has nothing left to answer for. The app also deletes decisions itself: undoing a decision deletes that invoice's row, and "Rebuild past invoices" in Settings deletes every row before it rebuilds the `reconciled` runs.
 
 ### 4b. Run status is a workflow state
 
@@ -165,7 +166,11 @@ Xero returns every item on each request, so the sync deletes all `xero_item` row
 
 Invoices raised in Xero before the app, or outside it, are matched to the time entries they billed and recorded once as `invoice_run` rows with `source` `reconciled`, so the ledger stops that time being billed again. A director's `reconcile_decision` settles an invoice the matching could not. Because `xero_invoice_number` is unique, and the reconcile compares numbers case-insensitively, an invoice is never recorded when the ledger holds its number for another invoice, or when another invoice in Xero under the code has the same number. It stays flagged, and the preview starts after it.
 
-Time logged late is never billed from past invoices' time: not at or before the latest `cutoff_at` of a `reconciled` run that ends by the `window_from` of the app's first run, nor inside the window (`window_from`, `cutoff_at`] of a `reconciled` run that ends after it. Unbilled time there is time no past invoice matched: it may have been written off, billed as a lump sum or settled by a decision, so the app never bills it on its own. Late time in the app's own windows is still billed, even when a later past invoice was reconciled after them.
+Time logged late is never billed from past invoices' time: not at or before the latest `cutoff_at` of a `reconciled` run that ends by the `window_from` of the app's first run, nor inside the window (`window_from`, `cutoff_at`] of a `reconciled` run that ends after it. Unbilled time there is time no past invoice matched: it may have been written off, billed as a lump sum or settled by a decision, so the app never bills it on its own. Late time in the app's own windows is still billed, even when a later past invoice was reconciled after them. Late time tagged for an invoice number under the code (by the rule below) stays with that invoice, and prepaid time stays out.
+
+A time entry tagged with an invoice number goes on that invoice whenever it was logged; the tag names come from `solidtime_tag`, compared case-insensitively. An invoice with tagged entries takes only those, and an invoice without them takes the untagged entries in its window, never an entry tagged for another number. Any tag of the project's number prefix (`<code>-I`, any case) followed by digits only counts as an invoice number, even one Xero has not raised yet (a tag such as `<code>-Internal` stays an ordinary tag), so time tagged for the next invoice stays out of a past invoice's window and the app's next draft bills it. A director's decision keeps to the same rule: a window decision also takes the entries tagged with its invoice's number, and a skip leaves them on no invoice. A run whose entries no longer agree with their tags is rebuilt.
+
+Time on a Solidtime project marked `project_solidtime.prepaid` is already paid for: an invoice that bills by the day leaves it out of its window unless the entry is tagged with the invoice's number, and the preview bills it only when tagged with the number the draft will take. A lump-sum invoice still takes it.
 
 ### 4e. A deleted or voided invoice releases its run
 

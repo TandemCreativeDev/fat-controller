@@ -17,18 +17,13 @@ import { env } from "@/env"
 import { londonDate } from "@/lib/forecast"
 import { renderTagName } from "@/lib/invoice"
 import { withInvoiceLease } from "@/lib/invoice-lease"
-import { solidtimeInstant } from "./records"
+import { solidtimeInstant, tagPageSchema, tagSchema } from "./records"
 import { apiBase, solidtimeConfigured, solidtimeHeaders } from "./sync"
 
 /** The only writes to Solidtime: tagging the time entries an invoice billed. */
 
 const PAGE_SIZE = 500
 
-const tagSchema = z.looseObject({ id: z.string(), name: z.string() })
-const tagPageSchema = z.object({
-  data: z.array(tagSchema),
-  meta: z.looseObject({ last_page: z.number().nullish() }).nullish(),
-})
 const entryTagsSchema = z.object({
   data: z.array(
     z.looseObject({ id: z.string(), tags: z.array(z.string()).nullish() })
