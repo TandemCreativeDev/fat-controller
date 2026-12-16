@@ -7,13 +7,16 @@ export const XERO_TOKEN_URL = "https://identity.xero.com/connect/token"
 export const XERO_CONNECTIONS_URL = "https://api.xero.com/connections"
 export const XERO_API_URL = "https://api.xero.com/api.xro/2.0"
 
-/** Read-only granular scopes (required for apps created after 2 March 2026). */
+/**
+ * Granular scopes (required for apps created after 2 March 2026). All read-only
+ * except `accounting.invoices`, which lets us create draft invoices.
+ */
 export const CORE_SCOPES = [
   "openid",
   "profile",
   "email",
   "offline_access",
-  "accounting.invoices.read",
+  "accounting.invoices",
   "accounting.payments.read",
   "accounting.banktransactions.read",
   "accounting.manualjournals.read",

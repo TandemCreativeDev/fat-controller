@@ -12,6 +12,7 @@ import {
   xeroConnection,
   xeroInvoice,
   xeroInvoiceLine,
+  xeroItem,
 } from "@/db/schema"
 import { env } from "@/env"
 import { encrypt, parseKey } from "@/lib/crypto"
@@ -66,6 +67,16 @@ const ACCOUNTS = [
   },
 ]
 
+const item = (n: number, price: number) => ({
+  ItemID: `bbbbbbbb-0000-4000-8000-00000000000${n}`,
+  Code: `ITEM-${n}`,
+  Name: `Item ${n}`,
+  IsSold: true,
+  SalesDetails: { UnitPrice: price, TaxType: "OUTPUT2" },
+  UpdatedDateUTC: ms("2026-02-01T10:00:00Z"),
+})
+let items = [item(1, 100), item(2, 250)]
+
 type Call = {
   path: string
   page: string | null
@@ -104,6 +115,7 @@ function mockXero() {
             invoicePages[Number(url.searchParams.get("page") ?? 1)] ?? [],
         },
         Accounts: { Accounts: ACCOUNTS },
+        Items: { Items: items },
       }
       const key = path === "Organisation" ? "Organisation" : path
       return Response.json(body[key] ?? { [path]: [] })
@@ -113,7 +125,7 @@ function mockXero() {
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate sync_lock, xero_connection, sync_cursor, sync_run, xero_invoice, xero_invoice_line, xero_organisation, xero_account, account_group, xero_pnl_line, xero_report_snapshot, settings restart identity cascade`
+    sql`truncate sync_lock, xero_connection, sync_cursor, sync_run, xero_invoice, xero_invoice_line, xero_organisation, xero_account, xero_item, account_group, xero_pnl_line, xero_report_snapshot, settings restart identity cascade`
   )
   const key = parseKey(env.TOKEN_ENCRYPTION_KEY!)
   await db.insert(xeroConnection).values({
@@ -125,6 +137,7 @@ beforeEach(async () => {
     scopes: "",
   })
   invoicePages = {}
+  items = [item(1, 100), item(2, 250)]
   mockXero()
 })
 
@@ -268,5 +281,61 @@ describe("runSync", () => {
       .from(accountGroup)
       .where(eq(accountGroup.accountId, ACCOUNTS[1].AccountID))
     expect(g).toMatchObject({ group: "other", source: "manual" })
+  })
+
+  it("stores Xero items and updates a changed price in place", async () => {
+    await runSync("manual", 60_000)
+    expect(
+      (await db.select().from(xeroItem)).map((r) => r.salesUnitPrice).sort()
+    ).toEqual(["100.0000", "250.0000"])
+
+    items = [item(1, 120), item(2, 250)]
+    mockXero()
+    await runSync("cron", 60_000)
+
+    const rows = await db.select().from(xeroItem)
+    expect(rows).toHaveLength(2)
+    expect(rows.find((r) => r.code === "ITEM-1")?.salesUnitPrice).toBe(
+      "120.0000"
+    )
+  })
+
+  it("drops an item deleted in Xero, even when a new one reuses its code", async () => {
+    await runSync("manual", 60_000)
+    items = [{ ...item(3, 90), Code: "ITEM-1" }]
+    mockXero()
+    const result = await runSync("cron", 60_000)
+    expect(result.status).toBe("done")
+    const rows = await db.select().from(xeroItem)
+    expect(rows.map((r) => r.code)).toEqual(["ITEM-1"])
+  })
+
+  it("follows two items that swap codes", async () => {
+    await runSync("manual", 60_000)
+    items = [
+      { ...item(1, 100), Code: "ITEM-2" },
+      { ...item(2, 250), Code: "ITEM-1" },
+    ]
+    mockXero()
+    expect((await runSync("cron", 60_000)).status).toBe("done")
+    const rows = await db.select().from(xeroItem)
+    expect(
+      Object.fromEntries(rows.map((r) => [r.code, r.salesUnitPrice]))
+    ).toEqual({ "ITEM-1": "250.0000", "ITEM-2": "100.0000" })
+  })
+
+  it("lets a new item take the code of one renamed in Xero", async () => {
+    await runSync("manual", 60_000)
+    items = [
+      { ...item(3, 90), Code: "ITEM-1" },
+      { ...item(1, 100), Code: "ITEM-1-OLD" },
+      item(2, 250),
+    ]
+    mockXero()
+    expect((await runSync("cron", 60_000)).status).toBe("done")
+    const rows = await db.select().from(xeroItem)
+    expect(
+      Object.fromEntries(rows.map((r) => [r.code, r.itemId.slice(-1)]))
+    ).toEqual({ "ITEM-1": "3", "ITEM-1-OLD": "1", "ITEM-2": "2" })
   })
 })

@@ -6,6 +6,7 @@ import {
   integer,
   jsonb,
   numeric,
+  pgEnum,
   pgTable,
   pgView,
   primaryKey,
@@ -66,6 +67,11 @@ export const solidtimeTimeEntry = pgTable(
 
 // ---------------------------------------------------------------- directors' setup
 
+export const invoiceLineSplit = pgEnum("invoice_line_split", [
+  "single",
+  "member",
+])
+
 export const project = pgTable("project", {
   id: uuid("id").primaryKey().defaultRandom(),
   kind: text("kind", { enum: ["client", "internal"] })
@@ -95,6 +101,15 @@ export const project = pgTable("project", {
     scale: 4,
   }),
   active: boolean("active").notNull().default(true),
+  /** Xero item code the invoice lines bill against. */
+  xeroItemCode: text("xero_item_code"),
+  invoiceLineSplit: invoiceLineSplit("invoice_line_split")
+    .notNull()
+    .default("single"),
+  /** Tag written to each billed time entry; `{number}` is the invoice number. */
+  invoiceTagTemplate: text("invoice_tag_template")
+    .notNull()
+    .default("{number}"),
 })
 
 /**

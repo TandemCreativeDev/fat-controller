@@ -28,6 +28,7 @@ import {
   xeroCreditNote,
   xeroInvoice,
   xeroInvoiceLine,
+  xeroItem,
   xeroManualJournal,
   xeroOrganisation,
   xeroPayment,
@@ -136,6 +137,19 @@ export const RESOURCES = [
           set: { group: sql.raw(`excluded."group"`) },
           setWhere: sql`${accountGroup.source} = 'auto'`,
         })
+    },
+  }),
+  resource({
+    name: "items",
+    path: "Items",
+    key: "Items",
+    paged: false,
+    incremental: false,
+    schema: rec.itemSchema,
+    // Xero returns every item, so replace the cache: codes can move between items.
+    save: async (tx, rs) => {
+      await tx.delete(xeroItem)
+      if (rs.length) await tx.insert(xeroItem).values(rs.map(rec.mapItem))
     },
   }),
   resource({
